@@ -14,7 +14,8 @@ func urgent(priority int) bool {
 
 // Wait pauses before a job unless its priority is urgent.
 func Wait(priority int) {
-	if !urgent(priority) {
-		time.Sleep(pause)
+	if urgent(priority) {
+		return
 	}
+	time.Sleep(pause)
 }

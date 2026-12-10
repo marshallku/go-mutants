@@ -3,6 +3,7 @@ package mutator_test
 const returnZeroSrc = `package rz
 
 import "errors"
+import "unsafe"
 
 type point struct{ X, Y int }
 
@@ -54,6 +55,10 @@ func literal() func() string {
 		return "x"
 	}
 }
+
+func raw(p unsafe.Pointer) unsafe.Pointer {
+	return p
+}
 `
 
 const appendSkipSrc = `package as
@@ -70,6 +75,7 @@ func collect(b *bag, xs []int) []int {
 	out, other = append(out, 4), other
 	if len(xs) > 0 { out = append(out, 5) }
 	out = (append(out, 6))
+	if len(xs) > 1 { out := append(out, 7); other = out }
 	return append(out, other...)
 }
 `
@@ -94,15 +100,35 @@ func call(ctx context.Context, cancel context.CancelFunc) error {
 	cancel()
 	return run(child, 4)
 }
+
+func merge(n int, a, b context.Context) {}
+
+func relay(ctx, child context.Context) {
+	merge(1, ctx, child)
+}
 `
 
 const ctxAliasSrc = `package cxa
 
-import stdctx "context"
+import (
+	"errors"
+	stdctx "context"
+)
 
-func wait(ctx stdctx.Context) {}
+func wait(ctx stdctx.Context) error { return errors.ErrUnsupported }
 
 func start(ctx stdctx.Context) {
+	wait(ctx)
+}
+`
+
+const ctxDotImportSrc = `package cxd
+
+import . "context"
+
+func wait(ctx Context) {}
+
+func start(ctx Context) {
 	wait(ctx)
 }
 `
@@ -173,6 +199,9 @@ next:
 	}
 	for total > 100 {
 		total-- // shrink
+	}
+	for _, x := range xs {
+		println(x)
 	}
 	return total
 }

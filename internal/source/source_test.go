@@ -32,8 +32,8 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if module.Root != root {
-		t.Errorf("Root = %q, want %q", module.Root, root)
+	if module.Root != root || module.Path != "example.com/fixture" {
+		t.Errorf("Root, Path = %q, %q; want %q, example.com/fixture", module.Root, module.Path, root)
 	}
 	if len(module.Packages) != 3 {
 		t.Fatalf("loaded %d packages, want 3", len(module.Packages))
@@ -102,6 +102,7 @@ func TestLoadErrors(t *testing.T) {
 		{name: "type error", files: map[string]string{"a/a.go": "package a\n\nvar x int = \"s\"\n"}, patterns: []string{"./..."}},
 		{name: "syntax error", files: map[string]string{"a/a.go": "package a\n\nfunc {\n"}, patterns: []string{"./..."}},
 		{name: "missing dependency", files: map[string]string{"a/a.go": "package a\n\nimport _ \"example.com/absent\"\n"}, patterns: []string{"./..."}},
+		{name: "malformed go.mod", files: map[string]string{"go.mod": "module example.com/fixture\n\nbogus\n", "a/a.go": "package a\n"}, patterns: []string{"./..."}},
 		{name: "package outside the module", files: map[string]string{"a/a.go": "package a\n"}, patterns: []string{"errors"}},
 	}
 	for _, tt := range tests {

@@ -6,6 +6,28 @@ import (
 	"github.com/marshallku/go-mutants/internal/mutant"
 )
 
+func TestParseID(t *testing.T) {
+	tests := []struct {
+		id     string
+		want   mutant.ID
+		wantOK bool
+	}{
+		{"a.go:F:ARITH:1", mutant.ID{File: "a.go", Func: "F", Kind: "ARITH", Ordinal: "1"}, true},
+		{"C:/dir/a.go:T.M:CALL_DROP:2", mutant.ID{File: "C:/dir/a.go", Func: "T.M", Kind: "CALL_DROP", Ordinal: "2"}, true},
+		{"a.go:F:CALL_DROP", mutant.ID{}, false},
+		{":F:CALL_DROP:1", mutant.ID{}, false},
+		{"a.go::CALL_DROP:1", mutant.ID{}, false},
+		{"a.go:F::1", mutant.ID{}, false},
+		{"a.go:F:CALL_DROP:", mutant.ID{}, false},
+	}
+	for _, tt := range tests {
+		got, ok := mutant.ParseID(tt.id)
+		if ok != tt.wantOK || (ok && got != tt.want) {
+			t.Errorf("ParseID(%q) = %+v, %v; want %+v, %v", tt.id, got, ok, tt.want, tt.wantOK)
+		}
+	}
+}
+
 func TestApply(t *testing.T) {
 	const src = "abcdef"
 	tests := []struct {
@@ -87,8 +109,8 @@ func TestDiff(t *testing.T) {
 		{
 			name:  "separate hunks shift the new line numbers",
 			src:   lines,
-			edits: []mutant.Edit{{6, 7, "D"}, {0, 2, ""}},
-			want:  "@@ -1 +0,0 @@\n-a\n@@ -4 +3 @@\n-d\n+D\n",
+			edits: []mutant.Edit{{8, 9, "E"}, {0, 2, ""}, {4, 6, ""}},
+			want:  "@@ -1 +0,0 @@\n-a\n@@ -3 +1,0 @@\n-c\n@@ -5 +3 @@\n-e\n+E\n",
 		},
 		{
 			name:  "insertion next to a deleted line is one hunk",
@@ -99,14 +121,20 @@ func TestDiff(t *testing.T) {
 		{
 			name:  "unchanged line between two changes splits the hunk",
 			src:   lines,
-			edits: []mutant.Edit{{2, 4, ""}, {6, 7, "D"}},
-			want:  "@@ -2 +1,0 @@\n-b\n@@ -4 +3 @@\n-d\n+D\n",
+			edits: []mutant.Edit{{0, 1, "A"}, {4, 5, "C"}},
+			want:  "@@ -1 +1 @@\n-a\n+A\n@@ -3 +3 @@\n-c\n+C\n",
 		},
 		{
-			name:  "two edits on one line",
-			src:   "foo(a, b)\n",
-			edits: []mutant.Edit{{4, 5, "x"}, {7, 8, "y"}},
-			want:  "@@ -1 +1 @@\n-foo(a, b)\n+foo(x, y)\n",
+			name:  "changes on adjacent lines are one hunk",
+			src:   lines,
+			edits: []mutant.Edit{{2, 3, "B"}, {4, 5, "C"}},
+			want:  "@@ -2,2 +2,2 @@\n-b\n-c\n+B\n+C\n",
+		},
+		{
+			name:  "three edits on one line",
+			src:   "foo(a, b, c)\n",
+			edits: []mutant.Edit{{4, 5, "x"}, {7, 8, "y"}, {10, 11, "z"}},
+			want:  "@@ -1 +1 @@\n-foo(a, b, c)\n+foo(x, y, z)\n",
 		},
 		{
 			name:  "removed newline joins two lines",
@@ -133,16 +161,28 @@ func TestDiff(t *testing.T) {
 			want:  "@@ -2,2 +2,3 @@\n-b\n-c\n+x\n+y\n+z\n",
 		},
 		{
+			name:  "rewrite of several lines that changes one of them",
+			src:   lines,
+			edits: []mutant.Edit{{0, 10, "a\nb\nC\nd\ne\n"}},
+			want:  "@@ -3 +3 @@\n-c\n+C\n",
+		},
+		{
+			name:  "rewrite of two lines that keeps the first",
+			src:   lines,
+			edits: []mutant.Edit{{6, 10, "d\n"}},
+			want:  "@@ -5 +4,0 @@\n-e\n",
+		},
+		{
 			name:  "last line without a newline",
 			src:   "a\nb",
 			edits: []mutant.Edit{{2, 3, "B"}},
 			want:  "@@ -2 +2 @@\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file\n",
 		},
 		{
-			name:  "edit that changes nothing",
+			name:  "edit that changes nothing adds no hunk",
 			src:   lines,
-			edits: []mutant.Edit{{2, 3, "b"}},
-			want:  "",
+			edits: []mutant.Edit{{2, 3, "B"}, {6, 7, "d"}},
+			want:  "@@ -2 +2 @@\n-b\n+B\n",
 		},
 		{
 			name:    "overlapping edits",

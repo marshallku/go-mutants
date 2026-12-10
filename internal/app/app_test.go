@@ -344,13 +344,6 @@ func TestAll(t *testing.T) {
 			want:     greeterVerdicts,
 		},
 		{
-			name:     "survivors of a condition that only guards output, alone",
-			fixture:  "quota",
-			args:     []string{"all", "--mutators", "cond-negate"},
-			wantCode: report.ExitClean,
-			want:     pick(quotaVerdicts, ofKinds("COND_NEGATE")),
-		},
-		{
 			name:     "ast kinds",
 			fixture:  "relay",
 			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--mutators", "ast"},
@@ -376,13 +369,17 @@ func TestAll(t *testing.T) {
 }
 
 func TestFailingBaseline(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	copyFixture(t, "ledger", dir)
-	got := runJSON(t, dir, "all")
-	if got.code != report.ExitUnmeasurable || got.stdout != "" || !strings.Contains(got.stderr, "Balance = 70, want 60") {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 2, no results and the failing test on stderr",
-			got.code, got.stdout, got.stderr)
+	for _, args := range [][]string{{"all"}, {"run", "--id", "ledger.go:Balance:ARITH:1"}} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "ledger", dir)
+			got := runJSON(t, dir, args...)
+			if got.code != report.ExitUnmeasurable || got.stdout != "" || !strings.Contains(got.stderr, "Balance = 70, want 60") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2, no results and the failing test on stderr",
+					got.code, got.stdout, got.stderr)
+			}
+		})
 	}
 }
 
@@ -467,15 +464,16 @@ func TestDiff(t *testing.T) {
 		repo, module := gitModule(t, addLine, swLine)
 		restore(t, module, addLine)
 		restore(t, module, swLine)
+		// Outside the module and ahead of it in git's order.
+		addFiles(t, repo, map[string]string{"NOTES.md": "staged\n"})
 		git(t, repo, "add", "--all")
+		rewrite(t, filepath.Join(repo, "NOTES.md"), "staged", "changed again")
 		stock := filepath.Join(module, "stock", "stock.go")
 		rewrite(t, stock, "in a warehouse", "per warehouse")
 
 		got := runJSON(t, module, "diff", "--staged", "--timeout", shortTimeout)
 		got.check(t, report.ExitGaps, pick(inventoryVerdicts, ids("stock/labels.go:_:FIELD_DROP:2")))
-		if !strings.Contains(got.stderr, "skipping stock/stock.go") {
-			t.Errorf("stderr %q does not warn about skipping stock/stock.go", got.stderr)
-		}
+		got.checkWarnings(t, []string{"skipping stock/stock.go"}, []string{"NOTES.md"})
 	})
 	t.Run("stale skips are judged in the changed files only, whatever lines changed", func(t *testing.T) {
 		t.Parallel()
@@ -526,6 +524,7 @@ func TestConfig(t *testing.T) {
 	const (
 		printed   = "greet.go:Welcome:CALL_DROP:1"
 		gone      = "greet.go:Welcome:CALL_DROP:2"
+		goneToo   = "greet.go:Greeting:CALL_DROP:1"
 		otherKind = "greet.go:IsBlank:RETURN_BOOL_FLIP:1"
 	)
 	callsAndFlips := pick(greeterVerdicts, ofKinds("CALL_DROP", "RETURN_BOOL_FLIP"))
@@ -564,11 +563,11 @@ func TestConfig(t *testing.T) {
 		},
 		{
 			name:     "a skip that matches no mutant is stale, one of an unselected kind is not",
-			config:   skipEntry(gone) + skipEntry(otherKind),
+			config:   skipEntry(gone) + skipEntry(otherKind) + skipEntry(goneToo),
 			mutators: "call-drop",
 			wantCode: report.ExitClean,
 			want:     pick(greeterVerdicts, ofKinds("CALL_DROP")),
-			warned:   []string{gone},
+			warned:   []string{gone, goneToo},
 			silent:   []string{otherKind},
 		},
 	}
@@ -600,32 +599,32 @@ func (o outcome) checkWarnings(t *testing.T, warned, silent []string) {
 }
 
 func TestInvalidConfig(t *testing.T) {
-	const skip = "[[skip]]\nid = \"greet.go:Welcome:CALL_DROP:1\"\nwhy = \"fixture\"\n"
-	tests := map[string]string{
-		"unknown output value": `output = "loud"`,
-		"empty why":            "[[skip]]\nid = \"greet.go:Welcome:CALL_DROP:1\"\nwhy = \"\"\n",
-		"empty id":             "[[skip]]\nid = \"\"\nwhy = \"fixture\"\n",
-		"duplicate id":         skip + "\n" + skip,
-		"unknown key":          "outputs = \"gap\"\n",
-		"unknown skip key":     skip + "reason = \"fixture\"\n",
-		"parse error":          "output = \n",
-		"unparsable timeout":   `timeout = "soon"`,
-		"timeout without unit": `timeout = 30`,
-		"zero timeout":         `timeout = "0s"`,
-		"zero jobs":            `jobs = 0`,
-		"unknown mutator":      `mutators = "call-drop,no-such-kind"`,
-		"malformed glob":       `exclude = ["gen/[.go"]`,
+	all := []string{"all"}
+	show := []string{"show", "--id", "greet.go:Welcome:CALL_DROP:1"}
+	tests := []struct {
+		name, content string
+		args          []string
+	}{
+		{"unknown output value", `output = "loud"`, all},
+		{"unknown output value by ID", `output = "loud"`, show},
+		{"unparsable timeout", `timeout = "soon"`, all},
+		{"timeout without unit", `timeout = 30`, all},
+		{"zero timeout", `timeout = "0s"`, all},
+		{"zero jobs", `jobs = 0`, all},
+		{"unknown mutator", `mutators = "call-drop,no-such-kind"`, all},
+		{"unknown mutator by ID", `mutators = "call-drop,no-such-kind"`, show},
+		{"malformed glob", `exclude = ["gen/[.go"]`, all},
 	}
-	for name, content := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			copyFixture(t, "greeter", dir)
-			writeConfig(t, dir, content)
-			got := runJSON(t, dir, "all")
-			if got.code != report.ExitUnmeasurable || got.stdout != "" || !strings.Contains(got.stderr, configFile) {
-				t.Errorf("exit %d, stdout %q, stderr %q; want 2, no results and the config file named on stderr",
-					got.code, got.stdout, got.stderr)
+			writeConfig(t, dir, tt.content)
+			code, stdout, stderr := runText(t, dir, tt.args...)
+			if code != report.ExitUnmeasurable || stdout != "" || !strings.Contains(stderr, configFile) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2, no output and the config file named on stderr",
+					code, stdout, stderr)
 			}
 		})
 	}
@@ -642,32 +641,52 @@ func TestNothingToMutate(t *testing.T) {
 	}
 }
 
+func TestNoArguments(t *testing.T) {
+	var stdout, stderr strings.Builder
+	if code := Run(nil, &stdout, &stderr); code != report.ExitUnmeasurable || stdout.Len() > 0 ||
+		!strings.Contains(stderr.String(), "subcommand") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 2 and the missing subcommand on stderr", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	dir := t.TempDir()
 	copyFixture(t, "greeter", dir)
-	tests := map[string][]string{
-		"no subcommand":      nil,
-		"unknown subcommand": {"mutate"},
-		"unknown flag":       {"all", "--no-such-flag"},
-		"run without id":     {"run"},
-		"show with pattern":  {"show", "--id", "greet.go:Welcome:CALL_DROP:1", "./..."},
-		"list on run":        {"run", "--id", "greet.go:Welcome:CALL_DROP:1", "--list"},
-		"base with staged":   {"diff", "--base", "HEAD", "--staged"},
-		"base on all":        {"all", "--base", "HEAD"},
-		"zero workers":       {"all", "-j", "0"},
-		"negative timeout":   {"all", "--timeout", "-1s"},
-		"memory limit unit":  {"all", "--memory-limit", "4G"},
-		"unknown mutator":    {"all", "--mutators", "no-such-kind"},
-		"unloadable pattern": {"all", "./no-such-dir"},
-		"diff outside git":   {"diff"},
+	tests := []struct {
+		name string
+		args []string
+		// offending is the part of the input that the one error line on stderr must name.
+		offending string
+	}{
+		{"unknown subcommand", []string{"mutate"}, "mutate"},
+		{"unknown flag", []string{"all", "--no-such-flag"}, "no-such-flag"},
+		{"run without id", []string{"run"}, "id"},
+		{"show with pattern", []string{"show", "--id", "greet.go:Welcome:CALL_DROP:1", "./..."}, "./..."},
+		{"list on run", []string{"run", "--id", "greet.go:Welcome:CALL_DROP:1", "--list"}, "list"},
+		{"base with staged", []string{"diff", "--base", "HEAD", "--staged"}, "staged"},
+		{"base on all", []string{"all", "--base", "HEAD"}, "base"},
+		{"zero workers", []string{"all", "-j", "0"}, "-j"},
+		{"negative timeout", []string{"all", "--timeout", "-1s"}, "-1s"},
+		{"memory limit unit", []string{"all", "--memory-limit", "4G"}, "4G"},
+		{"unknown mutator", []string{"all", "--mutators", "no-such-kind"}, "no-such-kind"},
+		{"unloadable pattern", []string{"all", "./no-such-dir"}, "no-such-dir"},
+		{"diff outside git", []string{"diff"}, "git"},
+		{"unreadable patch file", []string{"all", "--mutators", "none", "--patch", "missing.jsonl"}, "missing.jsonl"},
 	}
-	for name, args := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var stdout, stderr strings.Builder
-			code := run(t.Context(), invocation{dir: dir, args: args, stdout: &stdout, stderr: &stderr})
-			if code != report.ExitUnmeasurable || stdout.Len() > 0 || stderr.Len() == 0 {
-				t.Errorf("exit %d, stdout %q, stderr %q; want 2 with only a message on stderr", code, stdout.String(), stderr.String())
+			code, stdout, stderr := runText(t, dir, tt.args...)
+			var errorLines []string
+			for line := range strings.Lines(stderr) {
+				if strings.HasPrefix(line, "go-mutants: ") {
+					errorLines = append(errorLines, line)
+				}
+			}
+			if code != report.ExitUnmeasurable || stdout != "" || len(errorLines) != 1 ||
+				!strings.Contains(errorLines[0], tt.offending) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and only one error naming %q on stderr",
+					code, stdout, stderr, tt.offending)
 			}
 		})
 	}

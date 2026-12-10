@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -10,8 +11,10 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/marshallku/go-mutants/internal/report"
 )
@@ -81,21 +84,25 @@ func (p *tool) descendants(t *testing.T) []string {
 	return found
 }
 
-// awaitMutantRun returns once the test binary of a mutant run is alive.
-func (p *tool) awaitMutantRun(t *testing.T) {
+// awaitMutantRuns returns once the test binaries of n mutant runs are alive at the same time.
+func (p *tool) awaitMutantRuns(t *testing.T, n int) {
 	t.Helper()
 	deadline := time.After(startDeadline)
 	for {
+		alive := 0
 		for _, cmdline := range p.descendants(t) {
 			if strings.Contains(cmdline, longTimeoutFlag) {
-				return
+				alive++
 			}
+		}
+		if alive >= n {
+			return
 		}
 		select {
 		case err := <-p.exited:
 			t.Fatalf("the tool exited before a mutant ran: %v\n%s", err, p.stderr.String())
 		case <-deadline:
-			t.Fatalf("no mutant ran within %s", startDeadline)
+			t.Fatalf("%d mutants did not run at once within %s", n, startDeadline)
 		case <-time.After(pollInterval):
 		}
 	}
@@ -152,26 +159,122 @@ func exitCode(err error) int {
 }
 
 func TestInterrupt(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	copyFixture(t, "quota", dir)
-	before := tree(t, dir)
 	// Without the deferred unlock the next call blocks, so the test binary of either mutant runs into its timeout.
-	p := startTool(t, dir, "all", "--mutators", "defer-drop", "-j", "1", "--timeout", longTimeout)
-	p.awaitMutantRun(t)
+	tests := []struct {
+		name string
+		args []string
+		// runs is how many mutant runs are alive at once when the interrupt comes.
+		runs int
+	}{
+		{"every mutant", []string{"all", "--mutators", "defer-drop", "-j", "2", "--timeout", longTimeout}, 2},
+		{"one mutant by ID", []string{"run", "--id", "quota.go:Tracker.Used:DEFER_DROP:1", "--timeout", longTimeout}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "quota", dir)
+			before := tree(t, dir)
+			p := startTool(t, dir, tt.args...)
+			p.awaitMutantRuns(t, tt.runs)
 
-	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+			if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-p.exited:
+				if code := exitCode(err); code != report.ExitUnmeasurable || p.stdout.Len() > 0 {
+					t.Errorf("exit %d (%v), stdout %q; want 2 and no results\nstderr: %s",
+						code, err, p.stdout.String(), p.stderr.String())
+				}
+			case <-time.After(promptly):
+				t.Fatalf("the tool still runs %s after the interrupt", promptly)
+			}
+			p.checkLeftNothing(t, dir, before)
+		})
+	}
+}
+
+// terminal returns a new pseudo-terminal to write to and a function that closes it and returns what was written.
+func terminal(t *testing.T) (*os.File, func() string) {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-p.exited:
-		if code := exitCode(err); code != report.ExitUnmeasurable || p.stdout.Len() > 0 {
-			t.Errorf("exit %d (%v), stdout %q; want 2 and no results\nstderr: %s", code, err, p.stdout.String(), p.stderr.String())
+	t.Cleanup(func() { master.Close() })
+	var unlock int32
+	var number uint32
+	for _, req := range []struct {
+		op  uintptr
+		arg unsafe.Pointer
+	}{{syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)}, {syscall.TIOCGPTN, unsafe.Pointer(&number)}} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.op, uintptr(req.arg)); errno != 0 {
+			t.Fatal(errno)
 		}
-	case <-time.After(promptly):
-		t.Fatalf("the tool still runs %s after the interrupt", promptly)
 	}
-	p.checkLeftNothing(t, dir, before)
+	tty, err := os.OpenFile("/dev/pts/"+strconv.Itoa(int(number)), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The terminal holds only a few kilobytes, so it is read while the tool writes.
+	written := make(chan []byte, 1)
+	go func() {
+		data, _ := io.ReadAll(master)
+		written <- data
+	}()
+	return tty, func() string {
+		tty.Close()
+		return string(<-written)
+	}
+}
+
+// file returns a new regular file to write to and a function that closes it and returns what was written.
+func file(t *testing.T) (*os.File, func() string) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, func() string {
+		f.Close()
+		data, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+}
+
+func TestProgress(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr func(*testing.T) (*os.File, func() string)
+		args   []string
+		want   string
+	}{
+		{
+			name:   "on a terminal",
+			stderr: terminal,
+			args:   []string{"all", "--mutators", "return-flip"},
+			want:   "\r[1/2]\r[2/2]" + clearLine,
+		},
+		{name: "turned off", stderr: terminal, args: []string{"all", "--mutators", "none", "--no-progress"}},
+		{name: "not on a file", stderr: file, args: []string{"all", "--mutators", "none"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "greeter", dir)
+			stderr, written := tt.stderr(t)
+			var stdout strings.Builder
+			code := run(t.Context(), invocation{dir: dir, args: tt.args, stdout: &stdout, stderr: stderr})
+			if got := written(); code != report.ExitClean || got != tt.want {
+				t.Errorf("exit %d, stderr %q; want 0 and %q", code, got, tt.want)
+			}
+		})
+	}
 }
 
 func TestFinishedRunLeavesNothing(t *testing.T) {
@@ -182,6 +285,8 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 		// added goes into the module before the run.
 		added map[string]string
 		want  int
+		// named is what stderr must name.
+		named string
 	}{
 		{name: "every mutant run", args: []string{"all"}, want: report.ExitClean},
 		{name: "mutants only listed", args: []string{"all", "--list"}, want: report.ExitClean},
@@ -192,6 +297,7 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 			args:  []string{"all"},
 			added: map[string]string{"broken.go": "package greet\n\nvar count int = \"three\"\n"},
 			want:  report.ExitUnmeasurable,
+			named: "broken.go",
 		},
 	}
 	for _, tt := range tests {
@@ -203,8 +309,8 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 			before := tree(t, dir)
 			p := startTool(t, dir, tt.args...)
 
-			if code := exitCode(<-p.exited); code != tt.want {
-				t.Fatalf("exit %d, want %d\n%s", code, tt.want, p.stderr.String())
+			if code := exitCode(<-p.exited); code != tt.want || !strings.Contains(p.stderr.String(), tt.named) {
+				t.Fatalf("exit %d, stderr:\n%s\nwant %d and %q named on stderr", code, p.stderr.String(), tt.want, tt.named)
 			}
 			p.checkLeftNothing(t, dir, before)
 		})

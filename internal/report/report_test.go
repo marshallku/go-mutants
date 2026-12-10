@@ -1,6 +1,8 @@
 package report_test
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +202,54 @@ Pre-filter discarded 0 candidates.
 `
 	if out.String() != want {
 		t.Errorf("WriteText:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+var errFull = errors.New("disk full")
+
+type fullWriter struct{}
+
+func (fullWriter) Write([]byte) (int, error) { return 0, errFull }
+
+func TestWriteFails(t *testing.T) {
+	gap := func(sources map[string][]byte, edit mutant.Edit) report.Run {
+		return report.Run{
+			Results: []mutant.Result{{
+				Mutant: mutant.Mutant{ID: "main.go:main:CALL_DROP:1", Kind: "CALL_DROP", Func: "main", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{edit}},
+				Status: mutant.StatusLived,
+			}},
+			Sources: sources,
+		}
+	}
+	writers := []struct {
+		name  string
+		write func(io.Writer, report.Run) error
+	}{
+		{"WriteJSON", report.WriteJSON},
+		{"WriteText", report.WriteText},
+	}
+	tests := []struct {
+		name string
+		run  report.Run
+		w    io.Writer
+		// want is the error the writer must pass on; nil accepts any error.
+		want error
+	}{
+		{"source missing", gap(map[string][]byte{}, mutant.Edit{Start: 28, End: 35}), &strings.Builder{}, nil},
+		{"edit past the end of the source", gap(map[string][]byte{mainAbs: []byte(mainSrc)}, mutant.Edit{Start: 28, End: 99}),
+			&strings.Builder{}, nil},
+		{"writer fails", fixtureRun(), fullWriter{}, errFull},
+	}
+	for _, w := range writers {
+		for _, tt := range tests {
+			t.Run(w.name+"/"+tt.name, func(t *testing.T) {
+				err := w.write(tt.w, tt.run)
+				if err == nil || tt.want != nil && !errors.Is(err, tt.want) {
+					t.Errorf("%s = %v, want an error (%v)", w.name, err, tt.want)
+				}
+			})
+		}
 	}
 }
 

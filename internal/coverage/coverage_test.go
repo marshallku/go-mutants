@@ -1,11 +1,14 @@
 package coverage_test
 
 import (
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/marshallku/go-mutants/internal/coverage"
 	"github.com/marshallku/go-mutants/internal/testmod"
@@ -17,12 +20,13 @@ example.com/mod/a.go:7.3,9.1 1 0
 example.com/mod/a.go:11.2,13.4 1 0
 example.com/mod/a.go:21.3,21.9 1 1
 example.com/mod/a.go:20.2,22.5 2 0
-example.com/mod/a.go:30.2,30.12 1 3
 example.com/mod/a.go:30.2,30.12 1 0
+example.com/mod/a.go:30.2,30.12 1 3
 example.com/mod/a.go:31.2,31.12 1 0
 example.com/mod/a.go:31.2,31.12 1 0
 example.com/mod/a.go:40.9,40.9 0 0
 example.com/mod/sub/s.go:2.2,2.8 1 0
+example.com/mod/one.go:1.1,1.20 1 0
 example.com/mod2/b.go:3.2,3.10 1 0
 other.org/x/a.go:50.2,50.9 1 0
 `
@@ -54,10 +58,11 @@ func TestUnexecuted(t *testing.T) {
 		{"a block listed twice, never executed", literalProfile, "a.go", at(31, 3), at(31, 5), true},
 		{"at an empty block", literalProfile, "a.go", at(40, 9), at(40, 10), false},
 		{"subpackage file", literalProfile, "sub/s.go", at(2, 3), at(2, 5), true},
+		{"block that starts at the first byte of the file", literalProfile, "one.go", at(1, 1), at(1, 2), true},
 		{"unknown file", literalProfile, "c.go", at(3, 2), at(3, 4), false},
 		{"module path sharing a prefix", literalProfile, "2/b.go", at(3, 3), at(3, 5), false},
 		{"same file name in another module", literalProfile, "a.go", at(50, 3), at(50, 5), false},
-		{"header-only profile", "mode: set\n", "a.go", at(4, 1), at(4, 5), false},
+		{"header-only profile", "mode: atomic\n", "a.go", at(4, 1), at(4, 5), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,7 +90,8 @@ func TestParseRejectsMalformed(t *testing.T) {
 		{"non-numeric column", "mode: set\nexample.com/mod/a.go:3.x,5.10 2 4\n"},
 		{"missing file name", "mode: set\n:3.2,5.10 2 4\n"},
 		{"zero line", "mode: set\nexample.com/mod/a.go:0.2,5.10 2 4\n"},
-		{"zero column", "mode: set\nexample.com/mod/a.go:3.2,5.0 2 4\n"},
+		{"zero start column", "mode: set\nexample.com/mod/a.go:3.0,5.10 2 4\n"},
+		{"zero end column", "mode: set\nexample.com/mod/a.go:3.2,5.0 2 4\n"},
 		{"end line before start", "mode: set\nexample.com/mod/a.go:5.2,3.10 2 4\n"},
 		{"end column before start on one line", "mode: set\nexample.com/mod/a.go:5.9,5.3 2 4\n"},
 		{"count overflows", "mode: count\nexample.com/mod/a.go:3.2,5.10 2 99999999999999999999\n"},
@@ -99,6 +105,13 @@ func TestParseRejectsMalformed(t *testing.T) {
 			}
 		})
 	}
+	t.Run("read error after a block", func(t *testing.T) {
+		read := strings.NewReader("mode: set\nexample.com/mod/a.go:3.2,5.10 2 4\n")
+		failing := io.MultiReader(read, iotest.ErrReader(errors.New("disk failure")))
+		if _, err := coverage.Parse(failing, "example.com/mod"); err == nil {
+			t.Error("Parse returned no error")
+		}
+	})
 }
 
 const halfTestedSource = `package p

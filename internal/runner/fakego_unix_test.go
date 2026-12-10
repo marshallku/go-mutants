@@ -1,0 +1,196 @@
+//go:build unix
+
+package runner_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marshallku/go-mutants/internal/mutant"
+	"github.com/marshallku/go-mutants/internal/runner"
+	"github.com/marshallku/go-mutants/internal/testmod"
+)
+
+// fakeGo puts first on PATH a go command that runs script, a shell script without its #! line.
+func fakeGo(t *testing.T, script string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func printed(line string) string {
+	return `printf '%s\n' '` + line + `'` + "\n"
+}
+
+// TestRunJudgesGoTestOutput feeds Run what go test, which a script stands in for, prints for a mutant of user
+// judged by the tests of user and base: outputs a real go test prints rarely or never in a reproducible order.
+func TestRunJudgesGoTestOutput(t *testing.T) {
+	const (
+		startUser = `{"Action":"start","Package":"` + userPkg + `"}`
+		startBase = `{"Action":"start","Package":"` + basePkg + `"}`
+		passUser  = `{"Action":"pass","Package":"` + userPkg + `","Elapsed":0.1}`
+		passBase  = `{"Action":"pass","Package":"` + basePkg + `","Elapsed":0.1}`
+	)
+	root := testmod.Write(t, map[string]string{"base/base.go": baseSrc, "user/user.go": userSrc})
+	m := sourceFile{root, "user/user.go", userPkg, userSrc}.replacing(t, "n++", "n--")
+	tests := []struct {
+		name     string
+		events   []string
+		exit     int
+		want     mutant.Status
+		killedBy []string
+	}{
+		{
+			name: "the failed tests of both packages, sorted",
+			events: []string{
+				startUser, startBase,
+				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin/twice"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Elapsed":0.1}`,
+				`{"Action":"fail","Package":"` + basePkg + `","Test":"TestLabel"}`,
+				`{"Action":"fail","Package":"` + basePkg + `","Elapsed":0.1}`,
+			},
+			exit:     1,
+			want:     mutant.StatusKilled,
+			killedBy: []string{"./base:TestLabel", "./user:TestSpin", "./user:TestSpin/twice"},
+		},
+		{
+			name:   "a line that is not an event",
+			events: []string{startUser, "ok  \t" + userPkg, passUser, startBase, passBase},
+			want:   mutant.StatusError,
+		},
+		{
+			name:   "a package without a result",
+			events: []string{startUser, passUser},
+			exit:   1,
+			want:   mutant.StatusError,
+		},
+		{
+			name:   "results the exit status contradicts",
+			events: []string{startUser, passUser, startBase, passBase},
+			exit:   1,
+			want:   mutant.StatusError,
+		},
+		{
+			name:   "no test files after all",
+			events: []string{`{"Action":"skip","Package":"` + userPkg + `","Elapsed":0}`, startBase, passBase},
+			want:   mutant.StatusError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var script strings.Builder
+			for _, e := range tt.events {
+				script.WriteString(printed(e))
+			}
+			fmt.Fprintf(&script, "exit %d\n", tt.exit)
+			fakeGo(t, script.String())
+
+			got := runner.Run(t.Context(), runner.Config{
+				Root:       root,
+				TempDir:    t.TempDir(),
+				Timeout:    mutantTimeout,
+				Dependents: map[string][]string{userPkg: {basePkg}},
+				Baseline:   map[string]runner.Baseline{userPkg: {HasTests: true}, basePkg: {HasTests: true}},
+			}, []mutant.Mutant{m})[0]
+
+			if got.Status != tt.want || !slices.Equal(got.KilledBy, tt.killedBy) {
+				t.Errorf("%s by %q (%s), want %s by %q", got.Status, got.KilledBy, got.Detail, tt.want, tt.killedBy)
+			}
+			if tt.want == mutant.StatusError && got.Detail == "" {
+				t.Error("ERROR without the reason")
+			}
+		})
+	}
+}
+
+func TestRunBaselineCancelled(t *testing.T) {
+	// cancelAfter leaves the script the time to answer go list and then cancels its go test, which never ends.
+	const cancelAfter = time.Second
+	root := calcModule(t)
+	fakeGo(t, `if [ "$1" = list ]; then echo `+calcPkg+"; exit 0; fi\nexec sleep 300\n")
+	ctx, cancel := context.WithTimeout(t.Context(), cancelAfter)
+	defer cancel()
+
+	baseline, err := runner.RunBaseline(ctx, runner.Suite{Root: root, TempDir: t.TempDir(), Packages: []string{calcPkg}})
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RunBaseline = %v, %v; want the cancelled context reported", baseline, err)
+	}
+}
+
+// TestRunOversizedEventLine feeds Run a single event line that go test itself never prints, because it splits
+// the output of a test into pieces of a few KiB: a script stands in for the go command.
+func TestRunOversizedEventLine(t *testing.T) {
+	const (
+		// escaped is one character of output as a six-byte JSON escape.
+		escaped   = `\u0078`
+		escapeLen = 6
+	)
+	tests := []struct {
+		name string
+		// lead precedes the filler in the output text and shifts where the line is cut.
+		lead   string
+		filler string
+		count  int
+	}{
+		{name: "32 MiB of plain text", filler: "x", count: 32 << 20},
+	}
+	// Whatever the length at which the line is cut, five of these six cut an escape sequence in two.
+	for shift := range escapeLen {
+		tests = append(tests, struct {
+			name   string
+			lead   string
+			filler string
+			count  int
+		}{
+			name:   fmt.Sprintf("escapes shifted by %d", shift),
+			lead:   strings.Repeat("x", shift),
+			filler: escaped,
+			count:  1 << 20 / escapeLen,
+		})
+	}
+	root := calcModule(t)
+	m := sourceFile{root, "calc/calc.go", calcPkg, calcSrc}.replacing(t, "a + b", "a - b")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A reader that drops the line sees TestAdd fail; one that keeps its start sees the timeout first.
+			fakeGo(t, printed(`{"Action":"start","Package":"`+calcPkg+`"}`)+
+				printed(`{"Action":"run","Package":"`+calcPkg+`","Test":"TestAdd"}`)+
+				`printf '%s' '{"Action":"output","Package":"`+calcPkg+`","Test":"TestAdd","Output":"`+
+				tt.lead+`panic: test timed out after 1s\n'`+"\n"+
+				fmt.Sprintf("yes '%s' | head -n %d | tr -d '\\n'\n", tt.filler, tt.count)+
+				printed(`"}`)+
+				printed(`{"Action":"fail","Package":"`+calcPkg+`","Test":"TestAdd"}`)+
+				printed(`{"Action":"fail","Package":"`+calcPkg+`","Elapsed":0.1}`)+
+				"exit 1\n")
+
+			var got mutant.Result
+			grown := memoryGrowth(func() {
+				got = runner.Run(t.Context(), runner.Config{
+					Root:     root,
+					TempDir:  t.TempDir(),
+					Timeout:  mutantTimeout,
+					Baseline: map[string]runner.Baseline{calcPkg: {HasTests: true}},
+				}, []mutant.Mutant{m})[0]
+			})
+
+			if got.Status != mutant.StatusTimedOut {
+				t.Errorf("status %s (%s), want TIMED_OUT from the start of the oversized line", got.Status, got.Detail)
+			}
+			if grown > maxMemoryGrowth {
+				t.Errorf("memory grew by %d bytes while reading the line, want at most %d", grown, maxMemoryGrowth)
+			}
+		})
+	}
+}

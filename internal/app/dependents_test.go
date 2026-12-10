@@ -1,6 +1,7 @@
 package app
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -59,6 +60,25 @@ var moneyWithDependents = map[string]verdict{
 	debtZero:                                uncovered,
 }
 
+// cartVerdicts is every mutant of testdata/pricing/cart: its own TestAdd notices each, whoever else judges them.
+var cartVerdicts = map[string]verdict{
+	"cart/cart.go:Cart.Add:ARITH:1":         killed,
+	"cart/cart.go:Cart.Add:ARITH:2":         killed,
+	"cart/cart.go:Cart.Add:ASSIGN_OP:1":     killed,
+	"cart/cart.go:Cart.Total:ARITH:1":       killed,
+	"cart/cart.go:Cart.Total:RETURN_ZERO:1": killed,
+}
+
+const cartZero = "cart/cart.go:Cart.Total:RETURN_ZERO:1"
+
+func union(sets ...map[string]verdict) map[string]verdict {
+	all := map[string]verdict{}
+	for _, set := range sets {
+		maps.Copy(all, set)
+	}
+	return all
+}
+
 func TestDependents(t *testing.T) {
 	everyJudge := []string{"./money", "./cart", "./checkout", "./receipt"}
 	tests := []struct {
@@ -72,18 +92,24 @@ func TestDependents(t *testing.T) {
 		details  map[string]string
 	}{
 		{
+			// cart's tests run money's code, which still counts as unexecuted: they do not judge money's mutants.
 			name:     "off by default",
-			args:     []string{"all", "./money"},
-			want:     moneyAlone,
-			tests:    map[string][]string{percentTimes: {"./money"}, clampLow: nil},
+			args:     []string{"all", "./money", "./cart"},
+			want:     union(moneyAlone, cartVerdicts),
+			tests:    map[string][]string{percentTimes: {"./money"}, clampLow: nil, cartZero: {"./cart"}},
 			killedBy: map[string][]string{percentTimes: {"TestPercent"}},
 			details:  map[string]string{clampLow: "no test of the package executes the mutated code"},
 		},
 		{
-			name:  "the flag",
-			args:  []string{"all", "--dependents", "./money"},
-			want:  moneyWithDependents,
-			tests: map[string][]string{clampLow: everyJudge, clampInverted: everyJudge, debtZero: nil},
+			name: "the flag",
+			args: []string{"all", "--dependents", "./money", "./cart"},
+			want: union(moneyWithDependents, cartVerdicts),
+			tests: map[string][]string{
+				clampLow:      everyJudge,
+				clampInverted: everyJudge,
+				debtZero:      nil,
+				cartZero:      {"./cart", "./checkout"},
+			},
 			killedBy: map[string][]string{
 				clampLow:      {"./checkout:TestChargeCountsAtLeastOne"},
 				clampInverted: {"./cart:TestAdd"},

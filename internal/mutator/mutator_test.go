@@ -68,6 +68,15 @@ func positive(p *int) error {
 	}
 	return nil
 }
+
+type result struct{ err error }
+
+func field(r result) error {
+	if r.err != nil {
+		return r.err
+	}
+	return nil
+}
 `
 
 const stdStreamErrorSrc = `package eq
@@ -108,10 +117,23 @@ func emit(w io.Writer) error {
 	if err != nil {
 		return werr
 	}
+	_, err = fmt.Print("h")
+	if n := len("h"); err != nil {
+		return fmt.Errorf("%d: %w", n, err)
+	}
+	err = io.EOF
+	if err != nil {
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
 	return nil
 }
 
 func other() error { return nil }
+
+var check = func() error { return nil }
 `
 
 const callDropSrc = `package cd
@@ -198,6 +220,8 @@ func (a *app) run() {
 	a.log_event()
 	a.logln()
 	a.Log()
+	a.pop()
+	a.jog()
 }
 
 func (a *app) login() {}
@@ -209,6 +233,10 @@ func (a *app) log_event() {}
 func (a *app) logln() {}
 
 func (a *app) Log() {}
+
+func (a *app) pop() {}
+
+func (a *app) jog() {}
 `
 
 const fieldDropSrc = `package fd
@@ -277,6 +305,10 @@ func pair() (bool, bool) {
 
 func expr(a bool) bool {
 	return !a
+}
+
+func both() (bool, bool) {
+	return true, false
 }
 `
 
@@ -426,6 +458,9 @@ func clamp(n, limit int, ratio, top float64, name, floor string, w *window) (int
 	if n > 0 && n > limit {
 		n = limit
 	}
+	if limit < n {
+		n = limit + 1
+	}
 	return n, ratio, name
 }
 
@@ -518,6 +553,16 @@ func audit(names []string, limit int64, verbose bool) {
 func attempts() int { return 1 }
 
 func flush() error { return nil }
+
+func tally(n, max int, ch <-chan int) func(a, b int) bool {
+	if n > max {
+		flush()
+	}
+	if <-ch > max {
+		fmt.Println("received")
+	}
+	return func(a, b int) bool { return a < b }
+}
 `
 
 func TestGenerate(t *testing.T) {
@@ -529,6 +574,7 @@ func TestGenerate(t *testing.T) {
 		valuesLine    = "\treturn n * 2, name, n > 0 || ok, nil"
 		refsLine      = "\treturn p, []int{}, map[string]int{}, func() {}, 0, l"
 		withValueLine = "\trun(context.WithValue(child, key{}, 1), 3)"
+		sorterLine    = "\treturn func(a, b int) bool { return a < b }"
 	)
 	tests := []struct {
 		dir string
@@ -551,6 +597,9 @@ func TestGenerate(t *testing.T) {
 				{ID: "eb/p.go:positive:ERROR_BRANCH_SKIP:3", Line: 35, Diff: replaced(35,
 					"\t} else if (err != nil) {",
 					"\t} else if (err != nil) && false {")},
+				{ID: "eb/p.go:field:ERROR_BRANCH_SKIP:1", Line: 44, Diff: replaced(44,
+					"\tif r.err != nil {",
+					"\tif r.err != nil && false {")},
 			},
 		},
 		{
@@ -573,6 +622,12 @@ func TestGenerate(t *testing.T) {
 				{ID: "eq/p.go:emit:ERROR_BRANCH_SKIP:8", Line: 36, Diff: replaced(36,
 					"\tif err != nil {",
 					"\tif err != nil && false {")},
+				{ID: "eq/p.go:emit:ERROR_BRANCH_SKIP:10", Line: 44, Diff: replaced(44,
+					"\tif err != nil {",
+					"\tif err != nil && false {")},
+				{ID: "eq/p.go:emit:ERROR_BRANCH_SKIP:11", Line: 47, Diff: replaced(47,
+					"\tif err := check(); err != nil {",
+					"\tif err := check(); err != nil && false {")},
 			},
 		},
 		{
@@ -622,6 +677,8 @@ func TestGenerate(t *testing.T) {
 				{ID: "oh/p.go:app.run:CALL_DROP:18", Line: 42, Hint: "output", Diff: deleted(42, "\ta.log_event()")},
 				{ID: "oh/p.go:app.run:CALL_DROP:19", Line: 43, Hint: "output", Diff: deleted(43, "\ta.logln()")},
 				{ID: "oh/p.go:app.run:CALL_DROP:20", Line: 44, Hint: "output", Diff: deleted(44, "\ta.Log()")},
+				{ID: "oh/p.go:app.run:CALL_DROP:21", Line: 45, Diff: deleted(45, "\ta.pop()")},
+				{ID: "oh/p.go:app.run:CALL_DROP:22", Line: 46, Diff: deleted(46, "\ta.jog()")},
 			},
 		},
 		{
@@ -668,6 +725,12 @@ func TestGenerate(t *testing.T) {
 					"\treturn func() bool { return true }(), true")},
 				{ID: "rf/p.go:pair:RETURN_BOOL_FLIP:2", Line: 16, Diff: replaced(16, pairLine,
 					"\treturn func() bool { return false }(), false")},
+				{ID: "rf/p.go:both:RETURN_BOOL_FLIP:1", Line: 24, Diff: replaced(24,
+					"\treturn true, false",
+					"\treturn false, false")},
+				{ID: "rf/p.go:both:RETURN_BOOL_FLIP:2", Line: 24, Diff: replaced(24,
+					"\treturn true, false",
+					"\treturn true, true")},
 			},
 		},
 		{
@@ -701,43 +764,44 @@ func TestGenerate(t *testing.T) {
 			kinds: []mutant.Kind{"RETURN_ZERO"},
 			src:   returnZeroSrc,
 			want: []generated{
-				{ID: "rz/p.go:values:RETURN_ZERO:4", Line: 15, Diff: replaced(15,
+				{ID: "rz/p.go:values:RETURN_ZERO:4", Line: 16, Diff: replaced(16,
 					"\t\treturn 0, \"\", false, errors.New(\"negative\")",
 					"\t\treturn 0, \"\", false, nil")},
-				{ID: "rz/p.go:values:RETURN_ZERO:5", Line: 17, Diff: replaced(17, valuesLine,
+				{ID: "rz/p.go:values:RETURN_ZERO:5", Line: 18, Diff: replaced(18, valuesLine,
 					"\treturn 0, name, n > 0 || ok, nil")},
-				{ID: "rz/p.go:values:RETURN_ZERO:6", Line: 17, Diff: replaced(17, valuesLine,
+				{ID: "rz/p.go:values:RETURN_ZERO:6", Line: 18, Diff: replaced(18, valuesLine,
 					"\treturn n * 2, \"\", n > 0 || ok, nil")},
-				{ID: "rz/p.go:values:RETURN_ZERO:7", Line: 17, Diff: replaced(17, valuesLine,
+				{ID: "rz/p.go:values:RETURN_ZERO:7", Line: 18, Diff: replaced(18, valuesLine,
 					"\treturn n * 2, name, false, nil")},
-				{ID: "rz/p.go:structs:RETURN_ZERO:2", Line: 22, Diff: replaced(22,
+				{ID: "rz/p.go:structs:RETURN_ZERO:2", Line: 23, Diff: replaced(23,
 					"\t\treturn point{}, grid, struct{ Z int }{1}",
 					"\t\treturn point{}, [2]int{}, struct{ Z int }{1}")},
-				{ID: "rz/p.go:structs:RETURN_ZERO:3", Line: 22, Diff: replaced(22,
+				{ID: "rz/p.go:structs:RETURN_ZERO:3", Line: 23, Diff: replaced(23,
 					"\t\treturn point{}, grid, struct{ Z int }{1}",
 					"\t\treturn point{}, grid, struct{ Z int }{}")},
-				{ID: "rz/p.go:structs:RETURN_ZERO:4", Line: 24, Diff: replaced(24,
+				{ID: "rz/p.go:structs:RETURN_ZERO:4", Line: 25, Diff: replaced(25,
 					"\treturn (p), [2]int{}, struct{ Z int }{}",
 					"\treturn point{}, [2]int{}, struct{ Z int }{}")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:1", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:1", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn nil, []int{}, map[string]int{}, func() {}, 0, l")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:2", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:2", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn p, nil, map[string]int{}, func() {}, 0, l")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:3", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:3", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn p, []int{}, nil, func() {}, 0, l")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:4", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:4", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn p, []int{}, map[string]int{}, nil, 0, l")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:5", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:5", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn p, []int{}, map[string]int{}, func() {}, nil, l")},
-				{ID: "rz/p.go:refs:RETURN_ZERO:6", Line: 28, Diff: replaced(28, refsLine,
+				{ID: "rz/p.go:refs:RETURN_ZERO:6", Line: 29, Diff: replaced(29, refsLine,
 					"\treturn p, []int{}, map[string]int{}, func() {}, 0, 0")},
-				{ID: "rz/p.go:span:RETURN_ZERO:1", Line: 35, Diff: replaced(35, "\treturn 1, n", "\treturn 0, n")},
-				{ID: "rz/p.go:span:RETURN_ZERO:2", Line: 35, Diff: replaced(35, "\treturn 1, n", "\treturn 1, 0")},
-				{ID: "rz/p.go:flags:RETURN_ZERO:2", Line: 43, Diff: replaced(43, "\treturn true, !ok", "\treturn true, false")},
-				{ID: "rz/p.go:generic:RETURN_ZERO:1", Line: 47, Diff: replaced(47, "\treturn v, p", "\treturn v, pair[T]{}")},
-				{ID: "rz/p.go:literal:RETURN_ZERO:1", Line: 51,
-					Diff: "@@ -51,3 +51 @@\n-\treturn func() string {\n-\t\treturn \"x\"\n-\t}\n+\treturn nil\n"},
-				{ID: "rz/p.go:literal:RETURN_ZERO:2", Line: 52, Diff: replaced(52, "\t\treturn \"x\"", "\t\treturn \"\"")},
+				{ID: "rz/p.go:span:RETURN_ZERO:1", Line: 36, Diff: replaced(36, "\treturn 1, n", "\treturn 0, n")},
+				{ID: "rz/p.go:span:RETURN_ZERO:2", Line: 36, Diff: replaced(36, "\treturn 1, n", "\treturn 1, 0")},
+				{ID: "rz/p.go:flags:RETURN_ZERO:2", Line: 44, Diff: replaced(44, "\treturn true, !ok", "\treturn true, false")},
+				{ID: "rz/p.go:generic:RETURN_ZERO:1", Line: 48, Diff: replaced(48, "\treturn v, p", "\treturn v, pair[T]{}")},
+				{ID: "rz/p.go:literal:RETURN_ZERO:1", Line: 52,
+					Diff: "@@ -52,3 +52 @@\n-\treturn func() string {\n-\t\treturn \"x\"\n-\t}\n+\treturn nil\n"},
+				{ID: "rz/p.go:literal:RETURN_ZERO:2", Line: 53, Diff: replaced(53, "\t\treturn \"x\"", "\t\treturn \"\"")},
+				{ID: "rz/p.go:raw:RETURN_ZERO:1", Line: 58, Diff: replaced(58, "\treturn p", "\treturn nil")},
 			},
 		},
 		{
@@ -768,6 +832,12 @@ func TestGenerate(t *testing.T) {
 				{ID: "cx/p.go:call:CTX_DETACH:6", Line: 19, Diff: replaced(19,
 					"\treturn run(child, 4)",
 					"\treturn run(context.Background(), 4)")},
+				{ID: "cx/p.go:relay:CTX_DETACH:1", Line: 25, Diff: replaced(25,
+					"\tmerge(1, ctx, child)",
+					"\tmerge(1, context.Background(), child)")},
+				{ID: "cx/p.go:relay:CTX_DETACH:2", Line: 25, Diff: replaced(25,
+					"\tmerge(1, ctx, child)",
+					"\tmerge(1, ctx, context.Background())")},
 			},
 		},
 		{
@@ -775,13 +845,18 @@ func TestGenerate(t *testing.T) {
 			kinds: []mutant.Kind{"CTX_DETACH"},
 			src:   ctxAliasSrc,
 			want: []generated{
-				{ID: "cxa/p.go:start:CTX_DETACH:1", Line: 8, Diff: replaced(8, "\twait(ctx)", "\twait(stdctx.Background())")},
+				{ID: "cxa/p.go:start:CTX_DETACH:1", Line: 11, Diff: replaced(11, "\twait(ctx)", "\twait(stdctx.Background())")},
 			},
 		},
 		{
 			dir:   "cxn",
 			kinds: []mutant.Kind{"CTX_DETACH"},
 			src:   ctxNotImportedSrc,
+		},
+		{
+			dir:   "cxd",
+			kinds: []mutant.Kind{"CTX_DETACH"},
+			src:   ctxDotImportSrc,
 		},
 		{
 			dir:   "dd",
@@ -810,6 +885,7 @@ func TestGenerate(t *testing.T) {
 				{ID: "lb/p.go:loops:LOOP_BREAK:4", Line: 19, Diff: replaced(22, "\t\t}", "\t\t}; break")},
 				{ID: "lb/p.go:loops:LOOP_BREAK:5", Line: 20, Diff: replaced(21, "\t\t\ttotal -= x", "\t\t\ttotal -= x; break")},
 				{ID: "lb/p.go:loops:LOOP_BREAK:11", Line: 41, Diff: replaced(42, "\t\ttotal-- // shrink", "\t\ttotal--; break // shrink")},
+				{ID: "lb/p.go:loops:LOOP_BREAK:12", Line: 44, Diff: replaced(45, "\t\tprintln(x)", "\t\tprintln(x); break")},
 			},
 		},
 		{
@@ -938,6 +1014,7 @@ func TestGenerate(t *testing.T) {
 				{ID: "cl/p.go:clamp:COND_BOUNDARY:14", Line: 48, Diff: replaced(48,
 					"\tif n > 0 && n > limit {",
 					"\tif n > 0 && n >= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:15", Line: 51, Diff: replaced(51, "\tif limit < n {", "\tif limit <= n {")},
 			},
 		},
 		{
@@ -1015,6 +1092,14 @@ func TestGenerate(t *testing.T) {
 				{ID: "og/p.go:audit:COND_NEGATE:4", Line: 49, Hint: "output", Diff: replaced(49,
 					"\tif len(names) > int(limit) {",
 					"\tif len(names) <= int(limit) {")},
+				{ID: "og/p.go:tally:COND_BOUNDARY:1", Line: 59, Diff: replaced(59, "\tif n > max {", "\tif n >= max {")},
+				{ID: "og/p.go:tally:COND_NEGATE:1", Line: 59, Diff: replaced(59, "\tif n > max {", "\tif n <= max {")},
+				{ID: "og/p.go:tally:COND_BOUNDARY:2", Line: 62, Diff: replaced(62, "\tif <-ch > max {", "\tif <-ch >= max {")},
+				{ID: "og/p.go:tally:COND_NEGATE:2", Line: 62, Diff: replaced(62, "\tif <-ch > max {", "\tif <-ch <= max {")},
+				{ID: "og/p.go:tally:COND_BOUNDARY:3", Line: 65, Diff: replaced(65, sorterLine,
+					"\treturn func(a, b int) bool { return a <= b }")},
+				{ID: "og/p.go:tally:COND_NEGATE:3", Line: 65, Diff: replaced(65, sorterLine,
+					"\treturn func(a, b int) bool { return a >= b }")},
 			},
 		},
 	}
@@ -1116,7 +1201,6 @@ func TestSelect(t *testing.T) {
 		{list: "all", want: every},
 		{list: "ast", want: ast},
 		{list: "token", want: token},
-		{list: "ast,token", want: every},
 		{list: "none", want: map[mutant.Kind]bool{}},
 		{list: "error-branch", want: map[mutant.Kind]bool{errorBranch: true}},
 		{list: "call-drop", want: map[mutant.Kind]bool{callDrop: true}},

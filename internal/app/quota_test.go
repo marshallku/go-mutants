@@ -2,7 +2,6 @@ package app
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/marshallku/go-mutants/internal/report"
@@ -73,7 +72,7 @@ func TestKilledByAndPreFilterSummary(t *testing.T) {
 			t.Errorf("%s: killedBy %q, want %q", id, killers, quotaKillers[id])
 		}
 	}
-	if summary := "go-mutants: pre-filter discarded 1 candidates\n"; !strings.Contains(got.stderr, summary) {
-		t.Errorf("stderr %q, want it to hold %q", got.stderr, summary)
+	if summary := "go-mutants: pre-filter discarded 1 candidates\n"; got.stderr != summary {
+		t.Errorf("stderr %q, want only %q", got.stderr, summary)
 	}
 }

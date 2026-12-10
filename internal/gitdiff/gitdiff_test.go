@@ -283,7 +283,7 @@ func TestBaseAndStagedAgainstRealGit(t *testing.T) {
 	runGit(t, repo, "mv", "mod/old name.go", "mod/new name.go")
 	writeFile(t, filepath.Join(module, "new name.go"), "package m\n\nvar b = 2\n\nvar c = 1\n")
 	runGit(t, repo, "add", "mod/new name.go")
-	writeFile(t, filepath.Join(module, "a.go"), "package m\n\nvar later = 0\n\nvar a = 2\nvar d = 3\n")
+	writeFile(t, filepath.Join(module, "한글.go"), "package m\n\nvar later = 0\n\nvar h = 1\n")
 	writeFile(t, filepath.Join(module, "unstaged.go"), "package m\n\nvar u = 1\n")
 	writeFile(t, filepath.Join(module, "fresh.go"), "package m\n")
 
@@ -295,8 +295,8 @@ func TestBaseAndStagedAgainstRealGit(t *testing.T) {
 	want := &gitdiff.Diff{
 		Lines:    changed,
 		Prefix:   "mod/",
-		Dirty:    []string{"mod/a.go"},
-		Unstaged: []string{"mod/a.go", "mod/unstaged.go", "mod/fresh.go"},
+		Dirty:    []string{"mod/한글.go"},
+		Unstaged: []string{"mod/unstaged.go", "mod/한글.go", "mod/fresh.go"},
 	}
 	if !reflect.DeepEqual(staged, want) {
 		t.Errorf("Staged = %+v, want %+v", staged, want)
@@ -304,6 +304,9 @@ func TestBaseAndStagedAgainstRealGit(t *testing.T) {
 
 	if _, err := gitdiff.Base(module, "no-such-ref"); err == nil {
 		t.Error("Base with an unknown ref returned no error")
+	}
+	if _, err := gitdiff.Base(t.TempDir(), "HEAD"); err == nil {
+		t.Error("Base outside a git repository returned no error")
 	}
 }
 

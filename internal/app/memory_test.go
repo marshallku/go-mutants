@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/marshallku/go-mutants/internal/mutant"
@@ -19,6 +20,8 @@ func TestMemoryLimit(t *testing.T) {
 		runaway = "batcher.go:Sizes:ARITH:1"
 		// wrong never enters the loop, which TestSizes notices.
 		wrong = "batcher.go:Sizes:COND_NEGATE:1"
+		// endless keeps appending empty batches once n reaches 0.
+		endless = "batcher.go:Sizes:COND_BOUNDARY:1"
 
 		oneMinuteMs = 60_000
 	)
@@ -47,12 +50,20 @@ func TestMemoryLimit(t *testing.T) {
 		dir := t.TempDir()
 		copyFixture(t, "batcher", dir)
 		writeConfig(t, dir, tooLow)
-		got := runJSON(t, dir, "all", "--mutators", "cond-negate")
-		got.check(t, report.ExitUnmeasurable, map[string]verdict{wrong: {status: mutant.StatusError}})
+		got := runJSON(t, dir, "all", "--mutators", "cond-negate,cond-boundary")
+		got.check(t, report.ExitUnmeasurable, map[string]verdict{
+			wrong:   {status: mutant.StatusError},
+			endless: {status: mutant.StatusError},
+		})
 		const wantDetail = "the test binary died before any test started: " +
 			"the memory limit of 134217728 bytes is too low for it"
-		if detail := got.extras[wrong].Detail; detail != wantDetail {
-			t.Errorf("%s: detail %q, want %q", wrong, detail, wantDetail)
+		for _, id := range []string{wrong, endless} {
+			if detail := got.extras[id].Detail; detail != wantDetail {
+				t.Errorf("%s: detail %q, want %q", id, detail, wantDetail)
+			}
+			if !strings.Contains(got.stderr, id+": "+wantDetail) {
+				t.Errorf("stderr %q does not name %s and why it could not be judged", got.stderr, id)
+			}
 		}
 	})
 	t.Run("the flag overrides the configuration and 0 lifts the limit", func(t *testing.T) {

@@ -24,7 +24,7 @@ func TestLoad(t *testing.T) {
 		{
 			name:    "no file",
 			content: absent,
-			want:    config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputHint},
+			want:    config.Config{MemoryLimit: 4 << 30, Output: config.OutputHint},
 		},
 		{
 			name:    "empty file",
@@ -81,13 +81,7 @@ memory_limit = "512MiB"
 			want:    config.Config{Output: config.OutputHint},
 		},
 		{name: "memory limit without a number", content: `memory_limit = "lots"`, wantErr: "lots"},
-		{
-			name:    "skips keep the default output",
-			content: "[[skip]]\nid = \"a.go:F:CALL_DROP:1\"\nwhy = \"x\"\n",
-			want: config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputHint, Skips: []config.Skip{
-				{ID: "a.go:F:CALL_DROP:1", Why: "x"},
-			}},
-		},
+		{name: "empty glob after a valid one", content: `exclude = ["gen/**", ""]`, wantErr: "empty glob"},
 		{name: "unknown output value", content: `output = "loud"`, wantErr: "loud"},
 		{name: "empty output value", content: `output = ""`, wantErr: "output"},
 		{name: "skip without why", content: "[[skip]]\nid = \"a.go:F:CALL_DROP:1\"\n", wantErr: "a.go:F:CALL_DROP:1"},

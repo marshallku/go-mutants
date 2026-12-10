@@ -42,6 +42,12 @@ func TestDiffLoadsOnlyChangedPackages(t *testing.T) {
 	runJSON(t, module, "diff", "--timeout", shortTimeout).
 		check(t, report.ExitGaps, pick(inventoryVerdicts, ids(addLineV...)))
 
+	if code, stdout, stderr := runText(t, module, "diff", "./cmd/..."); code != report.ExitClean ||
+		!strings.Contains(stdout, "nothing to mutate") {
+		t.Errorf("diff ./cmd/...: exit %d, stdout %q, stderr %q; want 0 and nothing to mutate, as no changed file is there",
+			code, stdout, stderr)
+	}
+
 	if code, stdout, stderr := runText(t, module, "all", "--list"); code != report.ExitUnmeasurable || stdout != "" ||
 		!strings.Contains(stderr, "broken/broken.go") {
 		t.Errorf("all: exit %d, stdout %q, stderr %q; want 2 and the file that does not compile on stderr", code, stdout, stderr)
@@ -108,11 +114,12 @@ func TestStaged(t *testing.T) {
 			unrelatedTest = "cmd/stockctl/main_test.go"
 		)
 		rewrite(t, filepath.Join(module, changedTest), "want SKU bolt with quantity 12", "want the bolt")
+		rewrite(t, filepath.Join(module, addLine.file), "in a warehouse", "per warehouse")
 		addFiles(t, module, map[string]string{untrackedTest: "package stock\n", unrelatedTest: "package main\n"})
 
 		got := runJSON(t, module, "diff", "--staged", "--timeout", shortTimeout)
 		got.check(t, report.ExitGaps, pick(inventoryVerdicts, ids("stock/labels.go:_:FIELD_DROP:2")))
-		got.checkWarnings(t, []string{changedTest, untrackedTest}, []string{unrelatedTest})
+		got.checkWarnings(t, []string{changedTest, untrackedTest}, []string{unrelatedTest, addLine.file})
 	})
 }
 

@@ -31,6 +31,9 @@ func TestAdd(t *testing.T) {
 }
 `
 	mutantTimeout = 2 * time.Second
+	// derivedTimeoutBound is far above the timeout derived from a baseline of milliseconds and far below the
+	// deadline of a go process that runs its test binary without a timeout.
+	derivedTimeoutBound = time.Minute
 )
 
 func calcModule(t *testing.T) string {
@@ -68,6 +71,10 @@ func TestRun(t *testing.T) {
 	t.Setenv("TMPDIR", temp)
 	calc := sourceFile{root, "calc/calc.go", calcPkg, calcSrc}
 	plain := sourceFile{root, "plain/plain.go", plainPkg, plainSrc}
+	unreadable := calc.replacing(t, "a + b", "a * b")
+	unreadable.Abs = filepath.Join(root, "calc", "gone.go")
+	overrunning := calc.replacing(t, "a + b", "a / b")
+	overrunning.Edits = []mutant.Edit{{Start: 0, End: len(calcSrc) + 1}}
 	tests := []struct {
 		mutant mutant.Mutant
 		want   mutant.Status
@@ -80,6 +87,8 @@ func TestRun(t *testing.T) {
 		{calc.replacing(t, "func Add", "func Sum"), mutant.StatusNotViable},
 		{calc.replacing(t, "return a + b", "for {\n\t}"), mutant.StatusTimedOut},
 		{plain.replacing(t, "return 1", "return 2"), mutant.StatusNotCovered},
+		{unreadable, mutant.StatusError},
+		{overrunning, mutant.StatusError},
 	}
 	var mutants []mutant.Mutant
 	for _, tt := range tests {
@@ -90,15 +99,19 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunBaseline: %v", err)
 	}
+	if elapsed := baseline[calcPkg].Elapsed; elapsed <= 0 {
+		t.Errorf("baseline of %s took %s, want the time its test binary ran", calcPkg, elapsed)
+	}
+	done := 0
 	results := runner.Run(t.Context(), runner.Config{
 		Root:     root,
 		Workers:  3,
-		Timeout:  mutantTimeout,
 		Baseline: baseline,
+		Done:     func() { done++ },
 	}, mutants)
 
-	if len(results) != len(tests) {
-		t.Fatalf("Run returned %d results, want %d", len(results), len(tests))
+	if len(results) != len(tests) || done != len(tests) {
+		t.Fatalf("Run returned %d results and called Done %d times, want %d", len(results), done, len(tests))
 	}
 	for i, tt := range tests {
 		got := results[i]
@@ -108,12 +121,18 @@ func TestRun(t *testing.T) {
 		if got.Status != tt.want {
 			t.Errorf("%s: status %s (%s), want %s", tt.mutant.ID, got.Status, got.Detail, tt.want)
 		}
+		if tt.want == mutant.StatusError && got.Detail == "" {
+			t.Errorf("%s: ERROR without the reason", tt.mutant.ID)
+		}
 		wantTests := []string{"./calc"}
 		if tt.want == mutant.StatusNotCovered {
 			wantTests = nil
 		}
 		if !slices.Equal(got.Tests, wantTests) {
 			t.Errorf("%s: Tests = %q, want %q", tt.mutant.ID, got.Tests, wantTests)
+		}
+		if tt.want == mutant.StatusTimedOut && got.Elapsed >= derivedTimeoutBound {
+			t.Errorf("%s: timed out after %s, want the timeout derived from a baseline of milliseconds", tt.mutant.ID, got.Elapsed)
 		}
 	}
 

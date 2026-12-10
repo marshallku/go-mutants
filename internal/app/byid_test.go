@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -12,6 +13,8 @@ func TestRunByID(t *testing.T) {
 	const (
 		survivor = "stock/stock.go:Store.Add:FIELD_DROP:2"
 		caught   = "stock/stock.go:Store.Add:FIELD_DROP:1"
+		// Nobody reads the restock log.
+		logged = "stock/stock.go:Store.Restock:CALL_DROP:2"
 	)
 	tests := []struct {
 		name     string
@@ -26,6 +29,13 @@ func TestRunByID(t *testing.T) {
 			args:     []string{"run", "--id", survivor},
 			wantCode: report.ExitGaps,
 			want:     map[string]verdict{survivor: lived},
+		},
+		{
+			name:     "an output survivor is a gap under output = gap",
+			config:   `output = "gap"`,
+			args:     []string{"run", "--id", logged},
+			wantCode: report.ExitGaps,
+			want:     map[string]verdict{logged: livedOut},
 		},
 		{
 			name:     "killed",
@@ -46,7 +56,7 @@ func TestRunByID(t *testing.T) {
 			dir := t.TempDir()
 			copyFixture(t, "inventory", dir)
 			writeConfig(t, dir, tt.config)
-			writePatches(t, dir, swapped, nameFromSKU)
+			writePatches(t, dir, nameFromSKU, swapped)
 			runJSON(t, dir, tt.args...).check(t, tt.wantCode, tt.want)
 		})
 	}
@@ -58,9 +68,13 @@ func TestRunByIDCoverage(t *testing.T) {
 		uncalled = "stock/stock.go:Store.History:RETURN_ZERO:1"
 		// cmd/stockctl has no tests.
 		untested = "cmd/stockctl/main.go:main:CALL_DROP:1"
+		// The only test asks for an urgent job, so the statement after the early return never runs. Its line
+		// starts with white space that no coverage block spans.
+		unslept = "pacer.go:Wait:CALL_DROP:1"
 	)
 	tests := []struct {
 		name       string
+		fixture    string
 		args       []string
 		id         string
 		want       verdict
@@ -69,9 +83,10 @@ func TestRunByIDCoverage(t *testing.T) {
 		ran bool
 	}{
 		{
-			name:       "code that no test executes is not run",
-			args:       []string{"run", "--id", uncalled},
-			id:         uncalled,
+			name:       "a statement that no test executes is not run",
+			fixture:    "pacer",
+			args:       []string{"run", "--id", unslept},
+			id:         unslept,
 			want:       uncovered,
 			wantDetail: "no test of the package executes the mutated code",
 		},
@@ -94,7 +109,7 @@ func TestRunByIDCoverage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			copyFixture(t, "inventory", dir)
+			copyFixture(t, cmp.Or(tt.fixture, "inventory"), dir)
 			got := runJSON(t, dir, tt.args...)
 			got.check(t, report.ExitGaps, map[string]verdict{tt.id: tt.want})
 			line := got.extras[tt.id]
@@ -123,7 +138,8 @@ func TestShow(t *testing.T) {
 func TestByIDErrors(t *testing.T) {
 	dir := t.TempDir()
 	copyFixture(t, "inventory", dir)
-	writePatches(t, dir, nameFromSKU, broken)
+	writePatches(t, dir, nameFromSKU, broken,
+		patchLine{stockFile, "@@ -30 +30 @@\n-" + addRow + "+\ts.items[sku] = nil\n", "wrong line"})
 	tests := []struct {
 		name string
 		args []string
@@ -136,10 +152,11 @@ func TestByIDErrors(t *testing.T) {
 		{"directory that does not exist", []string{"run", "--id", "nope/x.go:F:ARITH:1"}, "nope"},
 		{"discarded by the pre-filter", []string{"run", "--id", brokenID, "--patch", patchFile}, "pre-filter discards it"},
 		{"patch ID without a patch file", []string{"show", "--id", nameFromSKUID}, "pass the --patch file"},
+		{"patch file that does not exist", []string{"show", "--id", nameFromSKUID, "--patch", "missing.jsonl"}, "missing.jsonl"},
 		{
 			name:    "patch ID that no patch has",
 			args:    []string{"run", "--id", "stock/stock.go:Store.Add:PATCH:00000000", "--patch", patchFile},
-			wantErr: "no accepted patch in " + patchFile,
+			wantErr: patchFile + ":3: patch rejected",
 		},
 	}
 	for _, tt := range tests {

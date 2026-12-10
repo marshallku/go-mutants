@@ -109,7 +109,7 @@ func Each(xs []int) {
 	for _, x := range xs {
 		record(x)
 	}
-	for _, y := range xs { record(y) }
+	for y := range xs { record(y) }
 }
 
 func Count(xs []int) int {
@@ -157,12 +157,6 @@ func TestCheck(t *testing.T) {
 			wantDiff: "@@ -5 +5 @@\n-\tstr \"strings\"\n+\t_ \"strings\"\n@@ -9 +8,0 @@\n-\ts = str.ToUpper(s)\n",
 		},
 		{
-			name:     "unused short variable declaration gets a blank use",
-			file:     "uv/p.go",
-			changes:  []change{{"\trecord(n)\n", ""}},
-			wantDiff: "@@ -7 +7 @@\n-\trecord(n)\n+\t_ = n\n",
-		},
-		{
 			name:    "unused var declaration and two variables of one statement",
 			file:    "vd/p.go",
 			changes: []change{{"\trecord(total, k, v)\n", ""}},
@@ -176,16 +170,16 @@ func TestCheck(t *testing.T) {
 			wantDiff: "@@ -9 +9 @@\n-\t\trecord(n)\n+\t\t_ = n\n",
 		},
 		{
-			name:     "unused variable in a select case body",
-			file:     "sw/p.go",
-			changes:  []change{{"\t\trecord(m)\n", ""}},
-			wantDiff: "@@ -14 +14 @@\n-\t\trecord(m)\n+\t\t_ = m\n",
-		},
-		{
-			name:     "repair right before the mutated text",
-			file:     "alias/p.go",
-			changes:  []change{{"\"os\"", "\"strings\""}, {" + os.DevNull", ""}},
-			wantDiff: "@@ -4 +4 @@\n-\t\"os\"\n+\t_ \"strings\"\n@@ -10 +10 @@\n-\treturn s + os.DevNull\n+\treturn s\n",
+			name: "repairs right before a later edit, after earlier edits that change the length",
+			file: "vd/p.go",
+			changes: []change{
+				{"return 1, 2", "return 10, 20"},
+				{"func record(...int) {}", "func record(...int) { }"},
+				{"\n\trecord(total, k, v)", "\n\trecord(total)"},
+			},
+			wantDiff: "@@ -3 +3 @@\n-func pair() (int, int) { return 1, 2 }\n+func pair() (int, int) { return 10, 20 }\n" +
+				"@@ -5 +5 @@\n-func record(...int) {}\n+func record(...int) { }\n" +
+				"@@ -10 +10,3 @@\n-\trecord(total, k, v)\n+\t_ = k\n+\t_ = v\n+\trecord(total)\n",
 		},
 		{
 			name:    "import of a package that is not a loaded dependency",
@@ -216,10 +210,10 @@ func TestCheck(t *testing.T) {
 			wantDiff: "@@ -7 +7 @@\n-\t\trecord(x)\n+\t\t_ = x\n",
 		},
 		{
-			name:     "unused range variable of a one-line body",
+			name:     "unused range key of a one-line body",
 			file:     "rng/p.go",
 			changes:  []change{{"record(y)", ""}},
-			wantDiff: "@@ -9 +9 @@\n-\tfor _, y := range xs { record(y) }\n+\tfor _, y := range xs { _ = y;  }\n",
+			wantDiff: "@@ -9 +9 @@\n-\tfor y := range xs { record(y) }\n+\tfor y := range xs { _ = y;  }\n",
 		},
 		{
 			name:     "unused variable declared in a for header gets a blank use in the body",

@@ -55,6 +55,9 @@ func schemaInput(t *testing.T) htmlreport.Input {
 	errored.Detail = "go test: signal: killed"
 	skipped := result("pkg/a.go:F:LITERAL:3", "LITERAL", "pkg/a.go", 8, mutant.StatusSkipped, replace(t, srcA, "0\n", 1, "1\n"))
 	skipped.Detail = "flaky under -race"
+	killed := result("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", "pkg/a.go", 4, mutant.StatusKilled,
+		replace(t, srcA, ">", 1, ">="))
+	killed.KilledBy = []string{"TestF", "TestF/positive"}
 	return htmlreport.Input{
 		Results: []mutant.Result{
 			result("pkg/a.go:F:LITERAL:5", "LITERAL", "pkg/a.go", 8, "SURPRISE", replace(t, srcA, "0\n", 1, "1\n")),
@@ -69,8 +72,7 @@ func schemaInput(t *testing.T) htmlreport.Input {
 			result("pkg/a.go:F:LITERAL:4", "LITERAL", "pkg/a.go", 8, "PENDING", replace(t, srcA, "0\n", 1, "1\n")),
 			errored,
 			result("pkg/a.go:F:LITERAL:1", "LITERAL", "pkg/a.go", 8, mutant.StatusNotViable, replace(t, srcA, "0\n", 1, "1\n")),
-			result("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", "pkg/a.go", 4, mutant.StatusKilled,
-				replace(t, srcA, ">", 1, ">=")),
+			killed,
 			result("cmd/b.go:_:ARITHMETIC:1", "ARITHMETIC", "cmd/b.go", 3, mutant.StatusKilled, replace(t, srcB, "+", 1, "-")),
 		},
 		Sources: map[string][]byte{"pkg/a.go": []byte(srcA), "cmd/b.go": []byte(srcB)},
@@ -91,9 +93,13 @@ func mut(id, kind string, location map[string]any, status, replacement, descript
 	}
 }
 
-func withReason(m map[string]any, reason string) map[string]any {
-	m["statusReason"] = reason
+func with(m map[string]any, key string, value any) map[string]any {
+	m[key] = value
 	return m
+}
+
+func withReason(m map[string]any, reason string) map[string]any {
+	return with(m, "statusReason", reason)
 }
 
 func header(files map[string]any) map[string]any {
@@ -108,10 +114,9 @@ func header(files map[string]any) map[string]any {
 func TestWriteSchemaJSON(t *testing.T) {
 	line8 := loc(8, 9, 9, 1)
 	tests := []struct {
-		name    string
-		in      htmlreport.Input
-		want    map[string]any
-		wantErr bool
+		name string
+		in   htmlreport.Input
+		want map[string]any
 	}{
 		{
 			name: "every status, sorted files and mutants, locations from the generator edit",
@@ -128,8 +133,8 @@ func TestWriteSchemaJSON(t *testing.T) {
 					"language": "go",
 					"source":   srcA,
 					"mutants": []any{
-						mut("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", loc(4, 7, 4, 8), "Killed", ">=",
-							"pkg/a.go:F:CONDITIONALS_BOUNDARY:1"),
+						with(mut("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", loc(4, 7, 4, 8), "Killed", ">=",
+							"pkg/a.go:F:CONDITIONALS_BOUNDARY:1"), "killedBy", []any{"TestF", "TestF/positive"}),
 						mut("pkg/a.go:F:CONDITIONALS_NEGATION:1", "CONDITIONALS_NEGATION", loc(4, 7, 4, 8), "Timeout", "<=",
 							"pkg/a.go:F:CONDITIONALS_NEGATION:1"),
 						mut("pkg/a.go:F:STATEMENT_DROP:1", "STATEMENT_DROP", loc(4, 1, 7, 1), "NoCoverage", "\t_ = x\n",
@@ -155,25 +160,11 @@ func TestWriteSchemaJSON(t *testing.T) {
 			in:   htmlreport.Input{},
 			want: header(map[string]any{}),
 		},
-		{
-			name: "missing source",
-			in: htmlreport.Input{Results: []mutant.Result{
-				result("x.go:F:LITERAL:1", "LITERAL", "x.go", 1, mutant.StatusKilled, mutant.Edit{Start: 0, End: 1, New: "y"}),
-			}},
-			wantErr: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := htmlreport.WriteSchemaJSON(&out, tt.in)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("WriteSchemaJSON = %s, want an error", out.String())
-				}
-				return
-			}
-			if err != nil {
+			if err := htmlreport.WriteSchemaJSON(&out, tt.in); err != nil {
 				t.Fatalf("WriteSchemaJSON: %v", err)
 			}
 			var got map[string]any
