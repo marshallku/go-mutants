@@ -19,6 +19,8 @@ const shortTimeout = "3s"
 type verdict struct {
 	status mutant.Status
 	hint   mutant.Hint
+	// why is the reason a patch mutant carries in the JSON line.
+	why string
 }
 
 var (
@@ -247,11 +249,12 @@ func runJSON(t *testing.T, dir string, args ...string) outcome {
 			ID     string
 			Status mutant.Status
 			Hint   *mutant.Hint
+			Why    string
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
 			t.Fatalf("stdout line %q: %v", scanner.Text(), err)
 		}
-		v := verdict{status: line.Status}
+		v := verdict{status: line.Status, why: line.Why}
 		if line.Hint != nil {
 			v.hint = *line.Hint
 		}
@@ -569,6 +572,12 @@ func TestInvalidConfig(t *testing.T) {
 		"unknown key":          "outputs = \"gap\"\n",
 		"unknown skip key":     skip + "reason = \"fixture\"\n",
 		"parse error":          "output = \n",
+		"unparsable timeout":   `timeout = "soon"`,
+		"timeout without unit": `timeout = 30`,
+		"zero timeout":         `timeout = "0s"`,
+		"zero jobs":            `jobs = 0`,
+		"unknown mutator":      `mutators = "call-drop,no-such-kind"`,
+		"malformed glob":       `exclude = ["gen/[.go"]`,
 	}
 	for name, content := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -602,7 +611,10 @@ func TestUsageErrors(t *testing.T) {
 	tests := map[string][]string{
 		"no subcommand":      nil,
 		"unknown subcommand": {"mutate"},
-		"unknown flag":       {"all", "--patch", "p.jsonl"},
+		"unknown flag":       {"all", "--no-such-flag"},
+		"run without id":     {"run"},
+		"show with pattern":  {"show", "--id", "greet.go:Welcome:CALL_DROP:1", "./..."},
+		"list on run":        {"run", "--id", "greet.go:Welcome:CALL_DROP:1", "--list"},
 		"base with staged":   {"diff", "--base", "HEAD", "--staged"},
 		"base on all":        {"all", "--base", "HEAD"},
 		"zero workers":       {"all", "-j", "0"},

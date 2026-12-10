@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marshallku/go-mutants/internal/config"
 )
@@ -46,6 +47,21 @@ why = "cannot fail in tests"
 				{ID: "a.go:F:CALL_DROP:1", Why: "stdout only"},
 				{ID: "pkg/b.go:T.M:ERROR_BRANCH_SKIP:2", Why: "cannot fail in tests"},
 			}},
+		},
+		{
+			name: "run defaults and excludes",
+			content: `mutators = "ast,arith"
+exclude = ["gen/**", "**/*_mock.go"]
+jobs = 1
+timeout = "1m30s"
+`,
+			want: config.Config{
+				Output:   config.OutputHint,
+				Mutators: "ast,arith",
+				Exclude:  []string{"gen/**", "**/*_mock.go"},
+				Jobs:     1,
+				Timeout:  90 * time.Second,
+			},
 		},
 		{
 			name:    "output skip",
@@ -101,12 +117,13 @@ why = "cannot fail in tests"
 
 func TestStale(t *testing.T) {
 	cfg := config.Config{Skips: []config.Skip{
+		{ID: "a.go", Why: "not a mutant ID"},
+		{ID: "a.go:F:PATCH:0123abcd", Why: "only its patch file regenerates it"},
 		{ID: "a.go:F:CALL_DROP:1", Why: "still generated"},
 		{ID: "a.go:F:CALL_DROP:9", Why: "ordinal gone"},
 		{ID: "b.go:G:ARITH:1", Why: "file not mutated in this run"},
 		{ID: "c.go:H:ARITH:1", Why: "file mutated, no mutants left"},
 		{ID: "sub/dir/d.go:T.M:FIELD_DROP:2", Why: "nested path, another function has the ordinal"},
-		{ID: "a.go", Why: "not a mutant ID"},
 	}}
 	generated := map[string][]string{
 		"a.go":         {"a.go:F:CALL_DROP:1", "a.go:F:CALL_DROP:2"},
@@ -116,5 +133,26 @@ func TestStale(t *testing.T) {
 	want := []string{"a.go:F:CALL_DROP:9", "c.go:H:ARITH:1", "sub/dir/d.go:T.M:FIELD_DROP:2"}
 	if got := cfg.Stale(generated); !slices.Equal(got, want) {
 		t.Errorf("Stale = %q, want %q", got, want)
+	}
+}
+
+func TestExcludes(t *testing.T) {
+	cfg := config.Config{Exclude: []string{"internal/gen/**", "**/*_mock.go", "cmd/*/main.go", "top.go"}}
+	tests := map[string]bool{
+		"internal/gen/a.go":         true,
+		"internal/gen/deep/er/b.go": true,
+		"internal/generated/a.go":   false,
+		"store_mock.go":             true,
+		"a/b/c/store_mock.go":       true,
+		"a/b/store_mock.go.txt":     false,
+		"cmd/tool/main.go":          true,
+		"cmd/tool/sub/main.go":      false,
+		"top.go":                    true,
+		"sub/top.go":                false,
+	}
+	for file, want := range tests {
+		if got := cfg.Excludes(file); got != want {
+			t.Errorf("Excludes(%q) = %v, want %v", file, got, want)
+		}
 	}
 }

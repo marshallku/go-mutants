@@ -7,11 +7,20 @@ import (
 	"io"
 	"runtime"
 	"time"
+
+	"github.com/marshallku/go-mutants/internal/config"
+	"github.com/marshallku/go-mutants/internal/mutator"
 )
 
 const (
 	cmdDiff = "diff"
 	cmdAll  = "all"
+	cmdRun  = "run"
+	cmdShow = "show"
+
+	flagMutators = "mutators"
+	flagJobs     = "j"
+	flagTimeout  = "timeout"
 
 	defaultPattern  = "./..."
 	defaultBase     = "HEAD"
@@ -19,6 +28,8 @@ const (
 
 	usage = `usage: go-mutants diff [--base <ref> | --staged] [flags] [pkg-pattern...]
        go-mutants all [flags] [pkg-pattern...]
+       go-mutants run --id <mutant-id> [--patch <file.jsonl>] [--timeout <dur>] [--json]
+       go-mutants show --id <mutant-id> [--patch <file.jsonl>]
 `
 )
 
@@ -26,14 +37,26 @@ const (
 var errUsage = errors.New("usage error")
 
 type options struct {
-	command  string
-	base     string
-	staged   bool
-	mutators string
-	workers  int
-	timeout  time.Duration
-	json     bool
-	patterns []string
+	command    string
+	base       string
+	staged     bool
+	mutators   string
+	workers    int
+	timeout    time.Duration
+	json       bool
+	patch      string
+	list       bool
+	reportHTML string
+	reportJSON string
+	noProgress bool
+	id         string
+	patterns   []string
+	// set holds the names of the flags given on the command line, which win over the configuration.
+	set map[string]bool
+}
+
+func (o options) mutates() bool {
+	return o.command == cmdDiff || o.command == cmdAll
 }
 
 // parseArgs reads the subcommand and its flags. On a usage error it writes the reason and the usage to stderr
@@ -42,20 +65,15 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	if len(args) == 0 {
 		return options{}, usageError(stderr, nil, errors.New("missing subcommand"))
 	}
-	opts := options{command: args[0]}
-	if opts.command != cmdDiff && opts.command != cmdAll {
+	opts := options{command: args[0], set: map[string]bool{}}
+	switch opts.command {
+	case cmdDiff, cmdAll, cmdRun, cmdShow:
+	default:
 		return options{}, usageError(stderr, nil, fmt.Errorf("unknown subcommand %q", opts.command))
 	}
 	fs := flag.NewFlagSet("go-mutants "+opts.command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	if opts.command == cmdDiff {
-		fs.StringVar(&opts.base, "base", "", "diff the working tree against `ref` (default "+defaultBase+")")
-		fs.BoolVar(&opts.staged, "staged", false, "diff the index against HEAD")
-	}
-	fs.StringVar(&opts.mutators, "mutators", defaultMutators, "comma-separated mutator `names` or groups all, ast, token, none")
-	fs.IntVar(&opts.workers, "j", max(runtime.NumCPU()/2, 1), "number of mutants tested at once")
-	fs.DurationVar(&opts.timeout, "timeout", 0, "test timeout per mutant (default: derived from the baseline)")
-	fs.BoolVar(&opts.json, "json", false, "print one JSON object per mutant")
+	opts.register(fs)
 
 	err := fs.Parse(args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -65,26 +83,73 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	if err != nil {
 		return options{}, usageError(stderr, fs, err)
 	}
+	fs.Visit(func(f *flag.Flag) { opts.set[f.Name] = true })
+	opts.patterns = fs.Args()
 	if err := opts.validate(); err != nil {
 		return options{}, usageError(stderr, fs, err)
 	}
-	opts.patterns = fs.Args()
 	if len(opts.patterns) == 0 {
 		opts.patterns = []string{defaultPattern}
 	}
 	return opts, nil
 }
 
+func (o *options) register(fs *flag.FlagSet) {
+	if o.command == cmdDiff {
+		fs.StringVar(&o.base, "base", "", "diff the working tree against `ref` (default "+defaultBase+")")
+		fs.BoolVar(&o.staged, "staged", false, "diff the index against HEAD")
+	}
+	if o.mutates() {
+		fs.StringVar(&o.mutators, flagMutators, defaultMutators, "comma-separated mutator `names` or groups all, ast, token, none")
+		fs.IntVar(&o.workers, flagJobs, max(runtime.NumCPU()/2, 1), "number of mutants tested at once")
+		fs.BoolVar(&o.list, "list", false, "list the mutants without running any test")
+		fs.StringVar(&o.reportHTML, "report-html", "", "also write a self-contained HTML report to `path`")
+		fs.StringVar(&o.reportJSON, "report-json", "", "also write a mutation-testing-report-schema JSON report to `path`")
+		fs.BoolVar(&o.noProgress, "no-progress", false, "do not show progress on a terminal")
+	} else {
+		fs.StringVar(&o.id, "id", "", "the `mutant-id` to "+o.command)
+	}
+	if o.command != cmdShow {
+		fs.DurationVar(&o.timeout, flagTimeout, 0, "test timeout per mutant (default: derived from the baseline)")
+		fs.BoolVar(&o.json, "json", false, "print one JSON object per mutant")
+	}
+	fs.StringVar(&o.patch, "patch", "", "also read mutants from the JSON lines `file` of {file, diff, why}")
+}
+
 func (o options) validate() error {
 	switch {
 	case o.base != "" && o.staged:
 		return errors.New("--base and --staged exclude each other")
-	case o.workers < 1:
+	case o.mutates() && o.workers < 1:
 		return fmt.Errorf("-j must be at least 1, got %d", o.workers)
 	case o.timeout < 0:
 		return fmt.Errorf("--timeout must not be negative, got %s", o.timeout)
+	case !o.mutates() && o.id == "":
+		return errors.New("--id is required")
+	case !o.mutates() && len(o.patterns) > 0:
+		return fmt.Errorf("unexpected argument %q", o.patterns[0])
 	}
 	return nil
+}
+
+// withConfig fills the flags the command line left unset from the configuration. An unknown mutator name in
+// the configuration is an error even when the flag overrides it.
+func (o options) withConfig(cfg config.Config) (options, error) {
+	if cfg.Mutators != "" {
+		if _, err := mutator.Select(cfg.Mutators); err != nil {
+			return options{}, fmt.Errorf("%s: mutators: %w", config.FileName, err)
+		}
+		if o.mutates() && !o.set[flagMutators] {
+			o.mutators = cfg.Mutators
+		}
+	}
+	if cfg.Jobs > 0 && o.mutates() && !o.set[flagJobs] {
+		o.workers = cfg.Jobs
+	}
+	if cfg.Timeout > 0 && !o.set[flagTimeout] {
+		o.timeout = cfg.Timeout
+	}
+	return o, nil
 }
 
 func usageError(stderr io.Writer, fs *flag.FlagSet, err error) error {

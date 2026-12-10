@@ -54,7 +54,7 @@ const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledG
 // Load loads the packages matching patterns from the module that contains dir. A missing go.mod, a failing
 // `go list`, and a package that does not parse or type-check are errors.
 func Load(dir string, patterns []string) (*Module, error) {
-	root, err := moduleRoot(dir)
+	root, err := ModuleRoot(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,8 @@ func Load(dir string, patterns []string) (*Module, error) {
 	return module, nil
 }
 
-func moduleRoot(dir string) (string, error) {
+// ModuleRoot returns the absolute directory holding the go.mod of the module that contains dir.
+func ModuleRoot(dir string) (string, error) {
 	cmd := exec.Command("go", "env", "GOMOD")
 	cmd.Dir = dir
 	var stderr bytes.Buffer

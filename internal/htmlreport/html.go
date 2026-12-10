@@ -21,7 +21,7 @@ var severity = []mutant.Status{
 	mutant.StatusLived,
 	mutant.StatusNotCovered,
 	mutant.StatusError,
-	statusPending,
+	mutant.StatusPending,
 	mutant.StatusTimedOut,
 	mutant.StatusKilled,
 	mutant.StatusNotViable,

@@ -37,6 +37,8 @@ type Config struct {
 	Timeout time.Duration
 	// Baseline holds the outcome of RunBaseline for every package a mutant belongs to.
 	Baseline map[string]Baseline
+	// Done, when set, is called once after each mutant's verdict; calls never overlap.
+	Done func()
 }
 
 // Run tests every mutant against the tests of its own package and returns the results in the order of mutants.
@@ -45,10 +47,16 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 	results := make([]mutant.Result, len(mutants))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
+	var doneMu sync.Mutex
 	for range max(cfg.Workers, 1) {
 		wg.Go(func() {
 			for i := range jobs {
 				results[i] = cfg.run(ctx, mutants[i])
+				if cfg.Done != nil {
+					doneMu.Lock()
+					cfg.Done()
+					doneMu.Unlock()
+				}
 			}
 		})
 	}

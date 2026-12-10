@@ -30,7 +30,7 @@ var schemaStatuses = map[mutant.Status]string{
 	mutant.StatusNotViable:  "CompileError",
 	mutant.StatusError:      "RuntimeError",
 	mutant.StatusSkipped:    "Ignored",
-	statusPending:           "Pending",
+	mutant.StatusPending:    "Pending",
 }
 
 type schemaReport struct {

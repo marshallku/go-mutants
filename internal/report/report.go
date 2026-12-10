@@ -71,6 +71,8 @@ type jsonResult struct {
 	Tests     []string      `json:"tests"`
 	Hint      *mutant.Hint  `json:"hint"`
 	ElapsedMs int64         `json:"elapsedMs"`
+	// Why is set for patch mutants only, which always carry one.
+	Why string `json:"why,omitempty"`
 }
 
 // WriteJSON writes one JSON object per result, ordered by file, line and ID.
@@ -91,6 +93,7 @@ func WriteJSON(w io.Writer, run Run) error {
 			Diff:      diff,
 			Tests:     r.Tests,
 			ElapsedMs: r.Elapsed.Milliseconds(),
+			Why:       r.Mutant.Why,
 		}
 		if line.Tests == nil {
 			line.Tests = []string{}
@@ -113,10 +116,12 @@ var statusOrder = []mutant.Status{
 	mutant.StatusNotViable,
 	mutant.StatusError,
 	mutant.StatusSkipped,
+	mutant.StatusPending,
 }
 
 // WriteText writes the gaps first, then the survivors that only drop output, then the mutants that could not
-// be judged, each with its ID, position and diff, and ends with the count per status and the pre-filter summary.
+// be judged, then the mutants only listed and not run, each with its ID, position and diff, and ends with the
+// count per status and the pre-filter summary.
 func WriteText(w io.Writer, run Run) error {
 	results := sorted(run.Results)
 	sections := []struct {
@@ -126,6 +131,7 @@ func WriteText(w io.Writer, run Run) error {
 		{"Gaps", run.isGap},
 		{"Output not verified", run.isOutputSurvivor},
 		{"Errors", func(r mutant.Result) bool { return r.Status == mutant.StatusError }},
+		{"Pending", func(r mutant.Result) bool { return r.Status == mutant.StatusPending }},
 	}
 	var out strings.Builder
 	for _, s := range sections {

@@ -151,6 +151,41 @@ Pre-filter disabled for: example.com/mod/cgo, example.com/mod/sys
 	}
 }
 
+func TestWriteTextPending(t *testing.T) {
+	run := mutant.Edit{Start: 28, End: 35}
+	listed := report.Run{
+		Results: []mutant.Result{
+			{
+				Mutant: mutant.Mutant{ID: "main.go:main:CALL_DROP:2", Kind: "CALL_DROP", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}},
+				Status: mutant.StatusSkipped, Detail: "fixture",
+			},
+			{
+				Mutant: mutant.Mutant{ID: "main.go:main:CALL_DROP:1", Kind: "CALL_DROP", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}},
+				Status: mutant.StatusPending,
+			},
+		},
+		Sources: map[string][]byte{mainAbs: []byte(mainSrc)},
+	}
+	var out strings.Builder
+	if err := report.WriteText(&out, listed); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	want := `Pending (1):
+  main.go:main:CALL_DROP:1  PENDING
+    main.go:4
+    @@ -4 +3,0 @@
+    -	run()
+
+2 mutants: SKIPPED 1, PENDING 1
+Pre-filter discarded 0 candidates.
+`
+	if out.String() != want {
+		t.Errorf("WriteText:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
 func TestWriteTextOutputAsGap(t *testing.T) {
 	run := fixtureRun()
 	run.OutputIsGap = true

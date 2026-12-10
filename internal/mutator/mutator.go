@@ -25,8 +25,6 @@ const (
 
 	selectAll  = "all"
 	selectNone = "none"
-
-	outsideFunc = "_"
 )
 
 type definition struct {
@@ -143,36 +141,13 @@ func Generate(file *source.File) []mutant.Mutant {
 	return mutants
 }
 
-// enclosingFunc names the top-level function around a node: "Recv.Method" for methods, "_" outside functions.
 func enclosingFunc(stack []ast.Node) string {
 	for _, n := range stack {
-		decl, ok := n.(*ast.FuncDecl)
-		if !ok {
-			continue
-		}
-		if decl.Recv == nil {
-			return decl.Name.Name
-		}
-		return receiverName(decl.Recv.List[0].Type) + "." + decl.Name.Name
-	}
-	return outsideFunc
-}
-
-func receiverName(expr ast.Expr) string {
-	for {
-		switch t := expr.(type) {
-		case *ast.StarExpr:
-			expr = t.X
-		case *ast.IndexExpr:
-			expr = t.X
-		case *ast.IndexListExpr:
-			expr = t.X
-		case *ast.Ident:
-			return t.Name
-		default:
-			return outsideFunc
+		if decl, ok := n.(*ast.FuncDecl); ok {
+			return source.FuncName(decl)
 		}
 	}
+	return source.OutsideFunc
 }
 
 func (p *pass) lineOf(c candidate) int {

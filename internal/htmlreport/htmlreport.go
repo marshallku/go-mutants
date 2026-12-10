@@ -17,8 +17,6 @@ type Input struct {
 	Sources map[string][]byte
 }
 
-const statusPending mutant.Status = "PENDING"
-
 func isGap(r mutant.Result) bool {
 	return r.Status == mutant.StatusNotCovered || r.Status == mutant.StatusLived && r.Mutant.Hint == ""
 }
