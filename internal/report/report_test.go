@@ -1,0 +1,145 @@
+package report_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marshallku/go-mutants/internal/mutant"
+	"github.com/marshallku/go-mutants/internal/report"
+)
+
+func result(status mutant.Status, hint mutant.Hint) mutant.Result {
+	return mutant.Result{Mutant: mutant.Mutant{ID: "f.go:F:CALL_DROP:1", Hint: hint}, Status: status}
+}
+
+func TestExitCode(t *testing.T) {
+	tests := []struct {
+		name    string
+		results []mutant.Result
+		want    int
+	}{
+		{"no mutants", nil, report.ExitClean},
+		{"killed", []mutant.Result{result(mutant.StatusKilled, "")}, report.ExitClean},
+		{"timed out", []mutant.Result{result(mutant.StatusTimedOut, "")}, report.ExitClean},
+		{"not viable", []mutant.Result{result(mutant.StatusNotViable, "")}, report.ExitClean},
+		{"skipped", []mutant.Result{result(mutant.StatusSkipped, "")}, report.ExitClean},
+		{"killed with output hint", []mutant.Result{result(mutant.StatusKilled, mutant.HintOutput)}, report.ExitClean},
+		{"lived with output hint", []mutant.Result{result(mutant.StatusLived, mutant.HintOutput)}, report.ExitClean},
+		{"lived", []mutant.Result{result(mutant.StatusLived, "")}, report.ExitGaps},
+		{"not covered", []mutant.Result{result(mutant.StatusNotCovered, "")}, report.ExitGaps},
+		{"not covered with output hint", []mutant.Result{result(mutant.StatusNotCovered, mutant.HintOutput)}, report.ExitGaps},
+		{"gap after a clean result", []mutant.Result{result(mutant.StatusKilled, ""), result(mutant.StatusLived, "")}, report.ExitGaps},
+		{"error", []mutant.Result{result(mutant.StatusError, "")}, report.ExitUnmeasurable},
+		{"error after a gap", []mutant.Result{result(mutant.StatusLived, ""), result(mutant.StatusError, "")}, report.ExitUnmeasurable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := report.ExitCode(tt.results); got != tt.want {
+				t.Errorf("ExitCode = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+const (
+	storeAbs = "/mod/store/store.go"
+	storeSrc = "package store\n\nfunc Save(db *DB) {\n\tdb.Flush()\n\tfmt.Println(\"saved\")\n}\n\nvar opts = Options{Retry: 3}\n"
+	mainAbs  = "/mod/main.go"
+	mainSrc  = "package main\n\nfunc main() {\n\trun()\n}\n"
+)
+
+// fixtureRun holds one mutant per report section, plus a killed one that no section lists, deliberately unsorted.
+func fixtureRun() report.Run {
+	flush := mutant.Edit{Start: 35, End: 47}
+	printSaved := mutant.Edit{Start: 47, End: 69}
+	retry := mutant.Edit{Start: 91, End: 99}
+	run := mutant.Edit{Start: 28, End: 35}
+	return report.Run{
+		Results: []mutant.Result{
+			{
+				Mutant: mutant.Mutant{ID: "store/store.go:_:FIELD_DROP:1", Kind: "FIELD_DROP", File: "store/store.go",
+					Abs: storeAbs, Line: 8, Edits: []mutant.Edit{retry}},
+				Status: mutant.StatusLived, Tests: []string{"./store"}, Elapsed: 1500 * time.Millisecond,
+			},
+			{
+				Mutant: mutant.Mutant{ID: "store/store.go:Save:CALL_DROP:2", Kind: "CALL_DROP", File: "store/store.go",
+					Abs: storeAbs, Line: 5, Edits: []mutant.Edit{printSaved}, Hint: mutant.HintOutput},
+				Status: mutant.StatusLived, Tests: []string{"./store"}, Elapsed: 900 * time.Millisecond,
+			},
+			{
+				Mutant: mutant.Mutant{ID: "store/store.go:Save:CALL_DROP:1", Kind: "CALL_DROP", File: "store/store.go",
+					Abs: storeAbs, Line: 4, Edits: []mutant.Edit{flush}},
+				Status: mutant.StatusKilled, Tests: []string{"./store"}, Elapsed: 800 * time.Millisecond,
+			},
+			{
+				Mutant: mutant.Mutant{ID: "main.go:main:CALL_DROP:1", Kind: "CALL_DROP", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}},
+				Status: mutant.StatusNotCovered,
+			},
+			{
+				Mutant: mutant.Mutant{ID: "store/store.go:Save:CALL_DROP:3", Kind: "CALL_DROP", File: "store/store.go",
+					Abs: storeAbs, Line: 4, Edits: []mutant.Edit{flush}},
+				Status: mutant.StatusError, Tests: []string{"./store"}, Detail: "go test reported no result:\nboom",
+			},
+		},
+		Sources:        map[string][]byte{storeAbs: []byte(storeSrc), mainAbs: []byte(mainSrc)},
+		Discarded:      3,
+		FilterDisabled: []string{"example.com/mod/cgo", "example.com/mod/sys"},
+	}
+}
+
+func TestWriteJSON(t *testing.T) {
+	var out strings.Builder
+	if err := report.WriteJSON(&out, fixtureRun()); err != nil {
+		t.Fatalf("WriteJSON: %v", err)
+	}
+	want := `{"id":"main.go:main:CALL_DROP:1","status":"NOT_COVERED","kind":"CALL_DROP","file":"main.go","line":4,"diff":"@@ -4 +3,0 @@\n-\trun()\n","tests":[],"hint":null,"elapsedMs":0}
+{"id":"store/store.go:Save:CALL_DROP:1","status":"KILLED","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":800}
+{"id":"store/store.go:Save:CALL_DROP:3","status":"ERROR","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":0}
+{"id":"store/store.go:Save:CALL_DROP:2","status":"LIVED","kind":"CALL_DROP","file":"store/store.go","line":5,"diff":"@@ -5 +4,0 @@\n-\tfmt.Println(\"saved\")\n","tests":["./store"],"hint":"output","elapsedMs":900}
+{"id":"store/store.go:_:FIELD_DROP:1","status":"LIVED","kind":"FIELD_DROP","file":"store/store.go","line":8,"diff":"@@ -8 +8 @@\n-var opts = Options{Retry: 3}\n+var opts = Options{}\n","tests":["./store"],"hint":null,"elapsedMs":1500}
+`
+	if out.String() != want {
+		t.Errorf("WriteJSON:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestWriteText(t *testing.T) {
+	var out strings.Builder
+	if err := report.WriteText(&out, fixtureRun()); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	want := `Gaps (2):
+  main.go:main:CALL_DROP:1  NOT_COVERED
+    main.go:4
+    @@ -4 +3,0 @@
+    -	run()
+  store/store.go:_:FIELD_DROP:1  LIVED
+    store/store.go:8
+    @@ -8 +8 @@
+    -var opts = Options{Retry: 3}
+    +var opts = Options{}
+
+Output not verified (1):
+  store/store.go:Save:CALL_DROP:2  LIVED
+    store/store.go:5
+    @@ -5 +4,0 @@
+    -	fmt.Println("saved")
+
+Errors (1):
+  store/store.go:Save:CALL_DROP:3  ERROR
+    store/store.go:4
+    go test reported no result:
+    boom
+    @@ -4 +3,0 @@
+    -	db.Flush()
+
+5 mutants: KILLED 1, LIVED 2, NOT_COVERED 1, ERROR 1
+Pre-filter discarded 3 candidates.
+Pre-filter disabled for: example.com/mod/cgo, example.com/mod/sys
+`
+	if out.String() != want {
+		t.Errorf("WriteText:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
