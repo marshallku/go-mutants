@@ -1,6 +1,6 @@
 // Package mutator generates the rule-based mutants of one type-checked file.
 //
-// Each kind lives in its own file and registers a definition from init.
+// Each AST kind lives in its own file and registers a definition from init; the token kinds share token.go.
 package mutator
 
 import (
@@ -42,6 +42,8 @@ type definition struct {
 type candidate struct {
 	pos  token.Pos
 	edit mutant.Edit
+	// line, when valid, is where the mutant counts as located instead of at the start of its edit.
+	line token.Pos
 	hint mutant.Hint
 	// equivalent marks a site whose mutant is known to be indistinguishable; it is numbered but not emitted.
 	equivalent bool
@@ -133,7 +135,7 @@ func Generate(file *source.File) []mutant.Mutant {
 			Abs:   file.Abs,
 			Pkg:   file.Pkg.ImportPath,
 			Func:  c.fn,
-			Line:  p.tok.Line(p.tok.Pos(c.edit.Start)),
+			Line:  p.lineOf(c.candidate),
 			Edits: []mutant.Edit{c.edit},
 			Hint:  c.hint,
 		})
@@ -171,6 +173,13 @@ func receiverName(expr ast.Expr) string {
 			return outsideFunc
 		}
 	}
+}
+
+func (p *pass) lineOf(c candidate) int {
+	if c.line.IsValid() {
+		return p.tok.Line(c.line)
+	}
+	return p.tok.Line(p.tok.Pos(c.edit.Start))
 }
 
 func (p *pass) offset(pos token.Pos) int {

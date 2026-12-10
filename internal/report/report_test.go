@@ -35,7 +35,7 @@ func TestExitCode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := report.ExitCode(tt.results); got != tt.want {
+			if got := report.ExitCode(report.Run{Results: tt.results}); got != tt.want {
 				t.Errorf("ExitCode = %d, want %d", got, tt.want)
 			}
 		})
@@ -49,7 +49,8 @@ const (
 	mainSrc  = "package main\n\nfunc main() {\n\trun()\n}\n"
 )
 
-// fixtureRun holds one mutant per report section, plus a killed one that no section lists, deliberately unsorted.
+// fixtureRun holds one mutant per report section, plus a killed and a skipped one that no section lists,
+// deliberately unsorted.
 func fixtureRun() report.Run {
 	flush := mutant.Edit{Start: 35, End: 47}
 	printSaved := mutant.Edit{Start: 47, End: 69}
@@ -82,6 +83,11 @@ func fixtureRun() report.Run {
 					Abs: storeAbs, Line: 4, Edits: []mutant.Edit{flush}},
 				Status: mutant.StatusError, Tests: []string{"./store"}, Detail: "go test reported no result:\nboom",
 			},
+			{
+				Mutant: mutant.Mutant{ID: "main.go:main:CALL_DROP:2", Kind: "CALL_DROP", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}},
+				Status: mutant.StatusSkipped,
+			},
 		},
 		Sources:        map[string][]byte{storeAbs: []byte(storeSrc), mainAbs: []byte(mainSrc)},
 		Discarded:      3,
@@ -95,6 +101,7 @@ func TestWriteJSON(t *testing.T) {
 		t.Fatalf("WriteJSON: %v", err)
 	}
 	want := `{"id":"main.go:main:CALL_DROP:1","status":"NOT_COVERED","kind":"CALL_DROP","file":"main.go","line":4,"diff":"@@ -4 +3,0 @@\n-\trun()\n","tests":[],"hint":null,"elapsedMs":0}
+{"id":"main.go:main:CALL_DROP:2","status":"SKIPPED","kind":"CALL_DROP","file":"main.go","line":4,"diff":"@@ -4 +3,0 @@\n-\trun()\n","tests":[],"hint":null,"elapsedMs":0}
 {"id":"store/store.go:Save:CALL_DROP:1","status":"KILLED","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":800}
 {"id":"store/store.go:Save:CALL_DROP:3","status":"ERROR","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":0}
 {"id":"store/store.go:Save:CALL_DROP:2","status":"LIVED","kind":"CALL_DROP","file":"store/store.go","line":5,"diff":"@@ -5 +4,0 @@\n-\tfmt.Println(\"saved\")\n","tests":["./store"],"hint":"output","elapsedMs":900}
@@ -135,7 +142,46 @@ Errors (1):
     @@ -4 +3,0 @@
     -	db.Flush()
 
-5 mutants: KILLED 1, LIVED 2, NOT_COVERED 1, ERROR 1
+6 mutants: KILLED 1, LIVED 2, NOT_COVERED 1, ERROR 1, SKIPPED 1
+Pre-filter discarded 3 candidates.
+Pre-filter disabled for: example.com/mod/cgo, example.com/mod/sys
+`
+	if out.String() != want {
+		t.Errorf("WriteText:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestWriteTextOutputAsGap(t *testing.T) {
+	run := fixtureRun()
+	run.OutputIsGap = true
+	var out strings.Builder
+	if err := report.WriteText(&out, run); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	want := `Gaps (3):
+  main.go:main:CALL_DROP:1  NOT_COVERED
+    main.go:4
+    @@ -4 +3,0 @@
+    -	run()
+  store/store.go:Save:CALL_DROP:2  LIVED
+    store/store.go:5
+    @@ -5 +4,0 @@
+    -	fmt.Println("saved")
+  store/store.go:_:FIELD_DROP:1  LIVED
+    store/store.go:8
+    @@ -8 +8 @@
+    -var opts = Options{Retry: 3}
+    +var opts = Options{}
+
+Errors (1):
+  store/store.go:Save:CALL_DROP:3  ERROR
+    store/store.go:4
+    go test reported no result:
+    boom
+    @@ -4 +3,0 @@
+    -	db.Flush()
+
+6 mutants: KILLED 1, LIVED 2, NOT_COVERED 1, ERROR 1, SKIPPED 1
 Pre-filter discarded 3 candidates.
 Pre-filter disabled for: example.com/mod/cgo, example.com/mod/sys
 `

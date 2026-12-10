@@ -75,6 +75,8 @@ func TestRun(t *testing.T) {
 		{calc.replacing(t, "a + b", "b + a"), mutant.StatusLived},
 		{calc.replacing(t, "a + b", "a - b"), mutant.StatusKilled},
 		{calc.replacing(t, "return a + b", `panic("boom")`), mutant.StatusKilled},
+		// go vet rejects the comparison of a function with nil; the tests still pass.
+		{calc.replacing(t, "return a + b", "if Add == nil {\n\t\treturn 0\n\t}\n\treturn a + b"), mutant.StatusLived},
 		{calc.replacing(t, "func Add", "func Sum"), mutant.StatusNotViable},
 		{calc.replacing(t, "return a + b", "for {\n\t}"), mutant.StatusTimedOut},
 		{plain.replacing(t, "return 1", "return 2"), mutant.StatusNotCovered},

@@ -139,12 +139,12 @@ type mutatedFile struct {
 
 // repair returns the edit, in original file coordinates, that removes typeErr if it reports an unused import or
 // an unused local variable. It goes by where the error points, not by its wording: an error inside an import
-// spec blanks the import, an error at an identifier adds a blank use after the enclosing statement. For any
-// other error such an edit changes nothing, and after a declaration in an if, for, switch or select header it
-// does not parse.
+// spec blanks the import, an error at an identifier adds a blank use, at the start of the body for a variable
+// of a range clause or of a for or if init statement, otherwise after the enclosing statement. For any other
+// error such an edit changes nothing, and after a declaration in a switch or select header it does not parse.
 func (m *mutatedFile) repair(typeErr types.Error) (mutant.Edit, bool) {
 	path, _ := astutil.PathEnclosingInterval(m.syntax, typeErr.Pos, typeErr.Pos)
-	for _, node := range path {
+	for i, node := range path {
 		switch node := node.(type) {
 		case *ast.ImportSpec:
 			return m.toOriginal(m.blankImport(node))
@@ -153,10 +153,32 @@ func (m *mutatedFile) repair(typeErr types.Error) (mutant.Edit, bool) {
 			if !ok {
 				return mutant.Edit{}, false
 			}
+			if body := headerBody(id, node, path[i+1]); body != nil {
+				return m.toOriginal(m.useFirst(body, id.Name))
+			}
 			return m.toOriginal(m.useAfter(node, id.Name))
 		}
 	}
 	return mutant.Edit{}, false
+}
+
+// headerBody returns the body that a variable declared in a statement header is in scope of: id as the key or
+// value of the range statement stmt, or stmt as the init statement of the for or if statement parent.
+func headerBody(id *ast.Ident, stmt ast.Stmt, parent ast.Node) *ast.BlockStmt {
+	if loop, ok := stmt.(*ast.RangeStmt); ok && (loop.Key == id || loop.Value == id) {
+		return loop.Body
+	}
+	switch parent := parent.(type) {
+	case *ast.ForStmt:
+		if parent.Init == stmt {
+			return parent.Body
+		}
+	case *ast.IfStmt:
+		if parent.Init == stmt {
+			return parent.Body
+		}
+	}
+	return nil
 }
 
 // blankImport keeps the import for its side effects under the blank name.
@@ -169,11 +191,26 @@ func (m *mutatedFile) blankImport(spec *ast.ImportSpec) mutant.Edit {
 }
 
 func (m *mutatedFile) useAfter(stmt ast.Stmt, name string) mutant.Edit {
-	start := m.tok.Offset(stmt.Pos())
-	line := m.src[bytes.LastIndexByte(m.src[:start], '\n')+1 : start]
-	indent := line[:len(line)-len(bytes.TrimLeft(line, " \t"))]
 	at := m.tok.Offset(stmt.End())
-	return mutant.Edit{Start: at, End: at, New: "\n" + string(indent) + blankName + " = " + name}
+	return mutant.Edit{Start: at, End: at, New: "\n" + m.indentAt(stmt.Pos()) + blankName + " = " + name}
+}
+
+// useFirst puts the blank use right after the opening brace of body: on a line of its own when nothing but a
+// comment follows the brace on its line, otherwise in front of the statement that does.
+func (m *mutatedFile) useFirst(body *ast.BlockStmt, name string) mutant.Edit {
+	at := m.tok.Offset(body.Lbrace) + 1
+	rest, _, _ := bytes.Cut(m.src[at:], []byte("\n"))
+	rest = bytes.TrimSpace(rest)
+	if len(rest) > 0 && !bytes.HasPrefix(rest, []byte("//")) {
+		return mutant.Edit{Start: at, End: at, New: " " + blankName + " = " + name + ";"}
+	}
+	return mutant.Edit{Start: at, End: at, New: "\n" + m.indentAt(body.Lbrace) + "\t" + blankName + " = " + name}
+}
+
+func (m *mutatedFile) indentAt(pos token.Pos) string {
+	offset := m.tok.Offset(pos)
+	line := m.src[bytes.LastIndexByte(m.src[:offset], '\n')+1 : offset]
+	return string(line[:len(line)-len(bytes.TrimLeft(line, " \t"))])
 }
 
 // toOriginal maps an edit of the mutated file back to the original file. It fails when the edit reaches into

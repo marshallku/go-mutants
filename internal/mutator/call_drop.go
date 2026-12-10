@@ -3,7 +3,10 @@ package mutator
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -18,7 +21,10 @@ func init() {
 
 var outputPackages = map[string]bool{"log": true, "log/slog": true}
 
-var outputNamePrefixes = []string{"print", "log"}
+// outputNameStems start the name of a function that prints or logs. The first letter matches in either case.
+var outputNameStems = []string{"print", "log"}
+
+var outputNameSuffixes = []string{"", "f", "ln"}
 
 func findCallDrop(p *pass, n ast.Node, _ []ast.Node) []candidate {
 	stmt, ok := n.(*ast.ExprStmt)
@@ -55,11 +61,8 @@ func (p *pass) outputHint(callee types.Object, call *ast.CallExpr) mutant.Hint {
 	if callee == nil {
 		return ""
 	}
-	name := strings.ToLower(callee.Name())
-	for _, prefix := range outputNamePrefixes {
-		if strings.HasPrefix(name, prefix) {
-			return mutant.HintOutput
-		}
+	if namedLikeOutput(callee.Name()) {
+		return mutant.HintOutput
 	}
 	fn, ok := callee.(*types.Func)
 	if !ok {
@@ -69,4 +72,23 @@ func (p *pass) outputHint(callee types.Object, call *ast.CallExpr) mutant.Hint {
 		return mutant.HintOutput
 	}
 	return ""
+}
+
+// namedLikeOutput matches print, Logf, println, printReport and log_event, but not login or printer: after the
+// stem the name ends, ends in f or ln, or starts a new word.
+func namedLikeOutput(name string) bool {
+	for _, stem := range outputNameStems {
+		if len(name) < len(stem) || !strings.EqualFold(name[:1], stem[:1]) || name[1:len(stem)] != stem[1:] {
+			continue
+		}
+		rest := name[len(stem):]
+		if slices.Contains(outputNameSuffixes, rest) {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(rest)
+		if next == '_' || unicode.IsUpper(next) || unicode.IsDigit(next) {
+			return true
+		}
+	}
+	return false
 }

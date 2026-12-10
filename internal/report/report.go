@@ -29,30 +29,36 @@ type Run struct {
 	Discarded int
 	// FilterDisabled lists the packages whose mutants skipped the pre-filter.
 	FilterDisabled []string
+	// OutputIsGap makes a survivor that only drops output count as a gap.
+	OutputIsGap bool
 }
 
 // ExitCode returns ExitUnmeasurable if any result is an ERROR, otherwise ExitGaps if any result is a gap,
 // otherwise ExitClean.
-func ExitCode(results []mutant.Result) int {
+func ExitCode(run Run) int {
 	code := ExitClean
-	for _, r := range results {
+	for _, r := range run.Results {
 		if r.Status == mutant.StatusError {
 			return ExitUnmeasurable
 		}
-		if isGap(r) {
+		if run.isGap(r) {
 			code = ExitGaps
 		}
 	}
 	return code
 }
 
-// isGap reports a survivor that the tests should have caught. A survivor that only drops output is not one.
-func isGap(r mutant.Result) bool {
-	return r.Status == mutant.StatusNotCovered || r.Status == mutant.StatusLived && r.Mutant.Hint == ""
+// isGap reports a survivor that the tests should have caught. A survivor that only drops output is one only
+// when the run says so.
+func (run Run) isGap(r mutant.Result) bool {
+	if r.Status == mutant.StatusNotCovered {
+		return true
+	}
+	return r.Status == mutant.StatusLived && (r.Mutant.Hint == "" || run.OutputIsGap)
 }
 
-func isOutputSurvivor(r mutant.Result) bool {
-	return r.Status == mutant.StatusLived && r.Mutant.Hint == mutant.HintOutput
+func (run Run) isOutputSurvivor(r mutant.Result) bool {
+	return r.Status == mutant.StatusLived && r.Mutant.Hint == mutant.HintOutput && !run.OutputIsGap
 }
 
 type jsonResult struct {
@@ -117,8 +123,8 @@ func WriteText(w io.Writer, run Run) error {
 		title string
 		keep  func(mutant.Result) bool
 	}{
-		{"Gaps", isGap},
-		{"Output not verified", isOutputSurvivor},
+		{"Gaps", run.isGap},
+		{"Output not verified", run.isOutputSurvivor},
 		{"Errors", func(r mutant.Result) bool { return r.Status == mutant.StatusError }},
 	}
 	var out strings.Builder

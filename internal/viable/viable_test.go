@@ -101,6 +101,31 @@ func Use() {
 	}
 }
 `,
+	"rng/p.go": `package rng
+
+func record(int) {}
+
+func Each(xs []int) {
+	for _, x := range xs {
+		record(x)
+	}
+	for _, y := range xs { record(y) }
+}
+
+func Count(xs []int) int {
+	for n := len(xs); ; {
+		return n
+	}
+}
+
+func Kind(xs []int) int {
+	switch m := len(xs); {
+	case true:
+		return m
+	}
+	return 0
+}
+`,
 }
 
 type change struct{ old, new string }
@@ -179,9 +204,38 @@ func TestCheck(t *testing.T) {
 			changes: []change{{"m := got + 1", "m := 1"}},
 		},
 		{
-			name:    "unused variable declared in an if header is not repairable",
-			file:    "hdr/p.go",
-			changes: []change{{"\t\trecord(v)\n", ""}},
+			name:     "unused variable declared in an if header gets a blank use in the body",
+			file:     "hdr/p.go",
+			changes:  []change{{"\t\trecord(v)\n", ""}},
+			wantDiff: "@@ -9 +9 @@\n-\t\trecord(v)\n+\t\t_ = v\n",
+		},
+		{
+			name:     "unused range variable gets a blank use in the body",
+			file:     "rng/p.go",
+			changes:  []change{{"\t\trecord(x)\n", ""}},
+			wantDiff: "@@ -7 +7 @@\n-\t\trecord(x)\n+\t\t_ = x\n",
+		},
+		{
+			name:     "unused range variable of a one-line body",
+			file:     "rng/p.go",
+			changes:  []change{{"record(y)", ""}},
+			wantDiff: "@@ -9 +9 @@\n-\tfor _, y := range xs { record(y) }\n+\tfor _, y := range xs { _ = y;  }\n",
+		},
+		{
+			name:     "unused variable declared in a for header gets a blank use in the body",
+			file:     "rng/p.go",
+			changes:  []change{{"return n", "return 0"}},
+			wantDiff: "@@ -14 +14,2 @@\n-\t\treturn n\n+\t\t_ = n\n+\t\treturn 0\n",
+		},
+		{
+			name:    "unused variable declared in a switch header is not repairable",
+			file:    "rng/p.go",
+			changes: []change{{"return m", "return 1"}},
+		},
+		{
+			name:    "body repair that falls inside the mutated text",
+			file:    "rng/p.go",
+			changes: []change{{"xs {\n\t\trecord(x)\n", "xs { // gone\n"}},
 		},
 		{
 			name:    "missing return is not repairable",

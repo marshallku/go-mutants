@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/marshallku/go-mutants/internal/config"
 	"github.com/marshallku/go-mutants/internal/gitdiff"
 	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/mutator"
@@ -69,15 +70,22 @@ func execute(ctx context.Context, inv invocation, opts options) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	cfg, err := config.Load(module.Root)
+	if err != nil {
+		return 0, err
+	}
 	targets, err := newScope(module.Root, opts, inv.stderr)
 	if err != nil {
 		return 0, err
 	}
-	sel, err := selectMutants(module, kinds, targets)
+	sel, err := selectMutants(module, criteria{kinds: kinds, targets: targets, cfg: cfg})
 	if err != nil {
 		return 0, err
 	}
-	if len(sel.mutants) == 0 {
+	for _, id := range cfg.Stale(sel.generated) {
+		fmt.Fprintf(inv.stderr, "go-mutants: warning: %s skips %s, which is no longer generated\n", config.FileName, id)
+	}
+	if len(sel.mutants)+len(sel.skipped) == 0 {
 		info := inv.stdout
 		if opts.json {
 			info = inv.stderr
@@ -86,25 +94,46 @@ func execute(ctx context.Context, inv invocation, opts options) (int, error) {
 		return report.ExitClean, nil
 	}
 
-	baseline, err := runner.RunBaseline(ctx, module.Root, packagesOf(sel.mutants))
+	results, err := runMutants(ctx, module.Root, opts, sel.mutants)
 	if err != nil {
 		return 0, err
 	}
-	results := runner.Run(ctx, runner.Config{
-		Root:     module.Root,
-		Workers:  opts.workers,
-		Timeout:  opts.timeout,
-		Baseline: baseline,
-	}, sel.mutants)
-	if err := ctx.Err(); err != nil {
-		return 0, fmt.Errorf("interrupted: %w", err)
+	for _, m := range sel.skipped {
+		results = append(results, mutant.Result{Mutant: m, Status: mutant.StatusSkipped})
 	}
-
-	run := report.Run{Results: results, Sources: sel.sources, Discarded: sel.discarded, FilterDisabled: sel.disabled}
+	run := report.Run{
+		Results:        results,
+		Sources:        sel.sources,
+		Discarded:      sel.discarded,
+		FilterDisabled: sel.disabled,
+		OutputIsGap:    cfg.Output == config.OutputGap,
+	}
 	if err := write(inv, opts, run); err != nil {
 		return 0, err
 	}
-	return report.ExitCode(results), nil
+	return report.ExitCode(run), nil
+}
+
+// runMutants runs the baseline of the mutants' packages and then the mutants. Without mutants it runs nothing:
+// go test without a package argument would test the package in the module root.
+func runMutants(ctx context.Context, root string, opts options, mutants []mutant.Mutant) ([]mutant.Result, error) {
+	if len(mutants) == 0 {
+		return nil, nil
+	}
+	baseline, err := runner.RunBaseline(ctx, root, packagesOf(mutants))
+	if err != nil {
+		return nil, err
+	}
+	results := runner.Run(ctx, runner.Config{
+		Root:     root,
+		Workers:  opts.workers,
+		Timeout:  opts.timeout,
+		Baseline: baseline,
+	}, mutants)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("interrupted: %w", err)
+	}
+	return results, nil
 }
 
 func write(inv invocation, opts options, run report.Run) error {
@@ -165,37 +194,58 @@ func loadDiff(root string, opts options) (*gitdiff.Diff, error) {
 	return gitdiff.Base(root, cmp.Or(opts.base, defaultBase))
 }
 
+// criteria narrow the generated mutants of a file down to the ones this run reports.
+type criteria struct {
+	kinds   map[mutant.Kind]bool
+	targets scope
+	cfg     config.Config
+}
+
+func (c criteria) admits(m mutant.Mutant) bool {
+	if m.Hint == mutant.HintOutput && c.cfg.Output == config.OutputSkip {
+		return false
+	}
+	return c.kinds[m.Kind] && c.targets.covers(m.File, m.Line)
+}
+
 type selection struct {
 	mutants []mutant.Mutant
+	// skipped holds the viable mutants the configuration suppresses; they are reported but not run.
+	skipped []mutant.Mutant
 	// sources holds the original content of the files the mutants edit, by absolute path.
 	sources   map[string][]byte
 	discarded int
 	disabled  []string
+	// generated maps every mutated file, by module-relative path, to the IDs of all its mutants before any
+	// criteria apply.
+	generated map[string][]string
 }
 
-func selectMutants(module *source.Module, kinds map[mutant.Kind]bool, targets scope) (selection, error) {
-	sel := selection{sources: map[string][]byte{}}
+func selectMutants(module *source.Module, c criteria) (selection, error) {
+	sel := selection{sources: map[string][]byte{}, generated: map[string][]string{}}
 	for _, pkg := range module.Packages {
 		var candidates []mutant.Mutant
 		for _, file := range pkg.Files {
-			if !targets.coversFile(file.Rel) {
+			if !c.targets.coversFile(file.Rel) {
 				continue
 			}
+			sel.generated[file.Rel] = nil
 			for _, m := range mutator.Generate(file) {
-				if kinds[m.Kind] && targets.covers(m.File, m.Line) {
+				sel.generated[file.Rel] = append(sel.generated[file.Rel], m.ID)
+				if c.admits(m) {
 					candidates = append(candidates, m)
 				}
 			}
 			sel.sources[file.Abs] = file.Src
 		}
-		if err := sel.addViable(pkg, candidates); err != nil {
+		if err := sel.addViable(pkg, candidates, c.cfg); err != nil {
 			return selection{}, err
 		}
 	}
 	return sel, nil
 }
 
-func (sel *selection) addViable(pkg *source.Package, candidates []mutant.Mutant) error {
+func (sel *selection) addViable(pkg *source.Package, candidates []mutant.Mutant, cfg config.Config) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -208,11 +258,14 @@ func (sel *selection) addViable(pkg *source.Package, candidates []mutant.Mutant)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		switch {
+		case !ok:
 			sel.discarded++
-			continue
+		case cfg.Suppresses(checked.ID):
+			sel.skipped = append(sel.skipped, checked)
+		default:
+			sel.mutants = append(sel.mutants, checked)
 		}
-		sel.mutants = append(sel.mutants, checked)
 	}
 	return nil
 }

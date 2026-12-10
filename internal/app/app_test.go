@@ -29,8 +29,12 @@ var (
 	uncovered = verdict{status: mutant.StatusNotCovered}
 )
 
+const configFile = ".go-mutants.toml"
+
 // inventoryVerdicts is every mutant of testdata/inventory with the verdict its tests deserve.
 var inventoryVerdicts = map[string]verdict{
+	// Every test dereferences the nil store.
+	"stock/stock.go:NewStore:RETURN_ZERO:1": killed,
 	// TestAdd panics on the nil map.
 	"stock/stock.go:NewStore:FIELD_DROP:1": killed,
 	// TestAdd checks SKU and Quantity but never Name.
@@ -39,6 +43,12 @@ var inventoryVerdicts = map[string]verdict{
 	"stock/stock.go:Store.Add:FIELD_DROP:3": killed,
 	// TestRestockUnknownSKU dereferences the nil item.
 	"stock/stock.go:Store.Restock:ERROR_BRANCH_SKIP:1": killed,
+	// TestRestock returns before restocking; TestRestockUnknownSKU gets nil.
+	"stock/stock.go:Store.Restock:COND_NEGATE:1": killed,
+	"stock/stock.go:Store.Restock:RETURN_ZERO:1": killed,
+	// TestRestock wants 1+4.
+	"stock/stock.go:Store.Restock:ARITH:1":     killed,
+	"stock/stock.go:Store.Restock:ASSIGN_OP:1": killed,
 	// Needs `_ = entry`; nobody reads History.
 	"stock/stock.go:Store.Restock:CALL_DROP:1": lived,
 	// Needs the blank "log" import; nobody reads the log.
@@ -46,8 +56,33 @@ var inventoryVerdicts = map[string]verdict{
 	// InStock is only asked about a known SKU.
 	"stock/stock.go:Store.InStock:ERROR_BRANCH_SKIP:1": lived,
 	"stock/stock.go:Store.InStock:RETURN_BOOL_FLIP:1":  lived,
+	// The known SKU takes the error return.
+	"stock/stock.go:Store.InStock:COND_NEGATE:1": killed,
+	// Needs `_ = item`; TestInStock gets false.
+	"stock/stock.go:Store.InStock:RETURN_ZERO:2": killed,
+	// TestDrain wants 3 units taken.
+	"stock/stock.go:Store.Drain:LOOP_BREAK:1":  killed,
+	"stock/stock.go:Store.Drain:INCDEC:2":      killed,
+	"stock/stock.go:Store.Drain:RETURN_ZERO:1": killed,
+	// The quantity grows, so the item never empties.
+	"stock/stock.go:Store.Drain:INCDEC:1": timedOut,
+	// No test reads History.
+	"stock/stock.go:Store.History:RETURN_ZERO:1": lived,
+	"stock/stock.go:Store.note:APPEND_SKIP:1":    lived,
+	// TestSortedSKUs gets nothing back; dropping the append needs `_ = item` in the loop body.
+	"stock/stock.go:SortedSKUs:LOOP_BREAK:1":  killed,
+	"stock/stock.go:SortedSKUs:APPEND_SKIP:1": killed,
+	"stock/stock.go:SortedSKUs:RETURN_ZERO:1": killed,
 	// Needs the blank "slices" import; TestSortedSKUs gets the input order back.
 	"stock/stock.go:SortedSKUs:CALL_DROP:1": killed,
+	// TestRestockUnknownSKU dereferences the nil item that comes without an error.
+	"stock/stock.go:Store.find:RETURN_ZERO:2": killed,
+	// Needs `_ = item`; TestAdd dereferences the nil item.
+	"stock/stock.go:Store.find:RETURN_ZERO:3": killed,
+	// TestDrain takes a fourth unit at quantity 0.
+	"stock/stock.go:Item.empty:COND_BOUNDARY:1": killed,
+	// TestInStock sees a full item reported empty.
+	"stock/stock.go:Item.empty:COND_NEGATE:1": killed,
 	// empty never turns true, so TestDrain loops; TestInStock only sees a non-empty item first.
 	"stock/stock.go:Item.empty:RETURN_BOOL_FLIP:1": timedOut,
 	// TestInStock sees a full item reported empty.
@@ -55,9 +90,120 @@ var inventoryVerdicts = map[string]verdict{
 	// TestLabel asks for "hw" only.
 	"stock/labels.go:_:FIELD_DROP:1": killed,
 	"stock/labels.go:_:FIELD_DROP:2": lived,
+	// Needs `_ = label` in the if body.
+	"stock/labels.go:Label:RETURN_ZERO:1": killed,
+	"stock/labels.go:Label:RETURN_ZERO:2": lived,
 	// cmd/stockctl has no tests.
 	"cmd/stockctl/main.go:main:CALL_DROP:1": uncovered,
 	"cmd/stockctl/main.go:main:CALL_DROP:2": {status: mutant.StatusNotCovered, hint: mutant.HintOutput},
+}
+
+// greeterVerdicts is every mutant of testdata/greeter: its tests miss only the printed greeting.
+var greeterVerdicts = map[string]verdict{
+	"greet.go:IsBlank:COND_NEGATE:1":      killed,
+	"greet.go:IsBlank:RETURN_BOOL_FLIP:1": killed,
+	"greet.go:IsBlank:RETURN_BOOL_FLIP:2": killed,
+	"greet.go:Greeting:RETURN_ZERO:1":     killed,
+	"greet.go:Greeting:RETURN_ZERO:2":     killed,
+	"greet.go:Welcome:LOOP_BREAK:1":       killed,
+	"greet.go:Welcome:LOOP_CTRL:1":        killed,
+	"greet.go:Welcome:CALL_DROP:1":        livedOut,
+	"greet.go:Welcome:INCDEC:1":           killed,
+	"greet.go:Welcome:RETURN_ZERO:1":      killed,
+}
+
+// relayVerdicts is every AST mutant of testdata/relay.
+var relayVerdicts = map[string]verdict{
+	// TestEnqueue wants ErrNoTopic and the length 1.
+	"relay.go:Relay.Enqueue:RETURN_ZERO:2": killed,
+	"relay.go:Relay.Enqueue:APPEND_SKIP:1": killed,
+	"relay.go:Relay.Enqueue:RETURN_ZERO:3": killed,
+	// TestFlush wants both messages at the sink.
+	"relay.go:Relay.Flush:LOOP_BREAK:1": killed,
+	// TestFlushStopsOnError wants the sink's error.
+	"relay.go:Relay.Flush:ERROR_BRANCH_SKIP:1": killed,
+	"relay.go:Relay.Flush:RETURN_ZERO:2":       killed,
+	// TestFlushCancelled wants the cancellation to reach the sink.
+	"relay.go:Relay.Flush:CTX_DETACH:1": killed,
+	// No test reads the count Flush returns.
+	"relay.go:Relay.Flush:RETURN_ZERO:1": lived,
+	"relay.go:Relay.Flush:RETURN_ZERO:3": lived,
+	// TestPing wants one message with the ping topic, but never cancels.
+	"relay.go:Relay.Ping:RETURN_ZERO:1": killed,
+	"relay.go:Relay.Ping:FIELD_DROP:1":  killed,
+	"relay.go:Relay.Ping:CTX_DETACH:1":  lived,
+	// Nobody reads users; login is not an output call.
+	"relay.go:Relay.Session:CALL_DROP:1": lived,
+	"relay.go:Relay.login:APPEND_SKIP:1": lived,
+	// TestSession wants the callback run and no session left open.
+	"relay.go:Relay.Session:DEFER_DROP:1":  killed,
+	"relay.go:Relay.Session:RETURN_ZERO:1": killed,
+	// TestDrain reads what Drain returns (needs `_ = dropped`) but not the audit entry.
+	"relay.go:Relay.Drain:RETURN_ZERO:1": killed,
+	"relay.go:Relay.Drain:DEFER_DROP:1":  lived,
+	// TestTopics wants two topics.
+	"relay.go:Relay.Topics:LOOP_BREAK:1":  killed,
+	"relay.go:Relay.Topics:APPEND_SKIP:1": killed,
+	"relay.go:Relay.Topics:RETURN_ZERO:1": killed,
+	// TestOldest queues one message, so a loop that stops after its first round still finds it.
+	"relay.go:Relay.Oldest:LOOP_BREAK:1":  lived,
+	"relay.go:Relay.Oldest:RETURN_ZERO:1": killed,
+	// TestAnnounce wants two audit entries; dropping the call needs `_ = topic` in the loop body.
+	"relay.go:Relay.Announce:LOOP_BREAK:1": killed,
+	"relay.go:Relay.Announce:CALL_DROP:1":  killed,
+	"relay.go:Relay.note:APPEND_SKIP:1":    killed,
+}
+
+// meterVerdicts is every token mutant of testdata/meter. Peaks has no ARITH:1: that one sits in a make capacity.
+var meterVerdicts = map[string]verdict{
+	// TestTier stays away from the boundary 1000.
+	"meter.go:Tier:COND_BOUNDARY:1": lived,
+	"meter.go:Tier:COND_NEGATE:1":   killed,
+	// TestExceeded sits on the boundary.
+	"meter.go:Exceeded:COND_BOUNDARY:1": killed,
+	"meter.go:Exceeded:COND_NEGATE:1":   killed,
+	// TestTotal checks both results of 5, -1, 7, which holds no zero.
+	"meter.go:Total:COND_BOUNDARY:1": lived,
+	"meter.go:Total:COND_NEGATE:1":   killed,
+	"meter.go:Total:INCDEC:1":        killed,
+	"meter.go:Total:LOOP_CTRL:1":     killed,
+	"meter.go:Total:ARITH:1":         killed,
+	"meter.go:Total:ASSIGN_OP:1":     killed,
+	"meter.go:Active:LOGICAL:1":      killed,
+	// TestThrottled never passes both flags set.
+	"meter.go:Throttled:LOGICAL:1": lived,
+	"meter.go:Credit:NEGATION:1":   killed,
+	// TestCost multiplies by 1.
+	"meter.go:Cost:ARITH:1": lived,
+	// TestPeaks feeds 0, the limit itself and a peak, but nothing after the negative sample.
+	"meter.go:Peaks:COND_BOUNDARY:1": killed,
+	"meter.go:Peaks:COND_NEGATE:1":   killed,
+	"meter.go:Peaks:LOOP_CTRL:1":     lived,
+	"meter.go:Peaks:COND_BOUNDARY:2": killed,
+	"meter.go:Peaks:COND_NEGATE:2":   killed,
+	"meter.go:Peaks:ARITH:2":         killed,
+	// TestFlags never asks Has about a flag that is not set.
+	"meter.go:Grant:BITWISE:1":   killed,
+	"meter.go:Has:BITWISE:1":     lived,
+	"meter.go:Has:COND_NEGATE:1": killed,
+	// TestMeter adds once, never reads spikes and drops what Settle returns.
+	"meter.go:Meter.Add:ARITH:1":         killed,
+	"meter.go:Meter.Add:ASSIGN_OP:1":     lived,
+	"meter.go:Meter.Add:COND_BOUNDARY:1": lived,
+	"meter.go:Meter.Add:COND_NEGATE:1":   lived,
+	"meter.go:Meter.Add:INCDEC:1":        lived,
+	"meter.go:Meter.Settle:NEGATION:1":   lived,
+}
+
+func ofKinds(kinds ...string) func(string) bool {
+	return func(id string) bool {
+		for _, kind := range kinds {
+			if strings.Contains(id, ":"+kind+":") {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func pick(all map[string]verdict, keep func(id string) bool) map[string]verdict {
@@ -163,9 +309,7 @@ func TestAll(t *testing.T) {
 			fixture:  "inventory",
 			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--mutators", "return-flip,field-drop"},
 			wantCode: report.ExitGaps,
-			want: pick(inventoryVerdicts, func(id string) bool {
-				return strings.Contains(id, ":RETURN_BOOL_FLIP:") || strings.Contains(id, ":FIELD_DROP:")
-			}),
+			want:     pick(inventoryVerdicts, ofKinds("RETURN_BOOL_FLIP", "FIELD_DROP")),
 		},
 		{
 			name:     "package pattern",
@@ -181,11 +325,21 @@ func TestAll(t *testing.T) {
 			fixture:  "greeter",
 			args:     []string{"all"},
 			wantCode: report.ExitClean,
-			want: map[string]verdict{
-				"greet.go:IsBlank:RETURN_BOOL_FLIP:1": killed,
-				"greet.go:IsBlank:RETURN_BOOL_FLIP:2": killed,
-				"greet.go:Welcome:CALL_DROP:1":        livedOut,
-			},
+			want:     greeterVerdicts,
+		},
+		{
+			name:     "ast kinds",
+			fixture:  "relay",
+			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--mutators", "ast"},
+			wantCode: report.ExitGaps,
+			want:     relayVerdicts,
+		},
+		{
+			name:     "token kinds",
+			fixture:  "meter",
+			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--mutators", "token"},
+			wantCode: report.ExitGaps,
+			want:     meterVerdicts,
 		},
 	}
 	for _, tt := range tests {
@@ -300,6 +454,135 @@ func TestDiff(t *testing.T) {
 			t.Errorf("stderr %q does not warn about skipping stock/stock.go", got.stderr)
 		}
 	})
+	t.Run("stale skips are judged in the changed files only, whatever lines changed", func(t *testing.T) {
+		t.Parallel()
+		const (
+			gone        = "stock/stock.go:Store.Add:FIELD_DROP:7"
+			otherLine   = "stock/stock.go:Store.InStock:RETURN_BOOL_FLIP:1"
+			untouchedGo = "stock/labels.go:Label:RETURN_ZERO:9"
+		)
+		_, module := gitModule(t, addLine)
+		restore(t, module, addLine)
+		writeConfig(t, module, skipEntry(gone)+skipEntry(otherLine)+skipEntry(untouchedGo))
+
+		got := runJSON(t, module, "diff", "--timeout", shortTimeout)
+		got.check(t, report.ExitGaps, pick(inventoryVerdicts, ids(addLineV...)))
+		got.checkWarnings(t, []string{gone}, []string{otherLine, untouchedGo})
+	})
+}
+
+func writeConfig(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, configFile), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func skipEntry(id string) string {
+	return "\n[[skip]]\nid = \"" + id + "\"\nwhy = \"fixture\"\n"
+}
+
+func TestConfig(t *testing.T) {
+	const (
+		printed   = "greet.go:Welcome:CALL_DROP:1"
+		gone      = "greet.go:Welcome:CALL_DROP:2"
+		otherKind = "greet.go:IsBlank:RETURN_BOOL_FLIP:1"
+	)
+	callsAndFlips := pick(greeterVerdicts, ofKinds("CALL_DROP", "RETURN_BOOL_FLIP"))
+	skipped := pick(greeterVerdicts, ofKinds("CALL_DROP", "RETURN_BOOL_FLIP"))
+	skipped[printed] = verdict{status: mutant.StatusSkipped, hint: mutant.HintOutput}
+	tests := []struct {
+		name     string
+		config   string
+		mutators string
+		wantCode int
+		want     map[string]verdict
+		// warned and silent are mutant IDs that stderr must and must not mention.
+		warned, silent []string
+	}{
+		{
+			name:     "output survivors as gaps",
+			config:   `output = "gap"`,
+			mutators: "call-drop,return-flip",
+			wantCode: report.ExitGaps,
+			want:     callsAndFlips,
+		},
+		{
+			name:     "a skipped gap is reported and not run",
+			config:   `output = "gap"` + "\n" + skipEntry(printed),
+			mutators: "call-drop,return-flip",
+			wantCode: report.ExitClean,
+			want:     skipped,
+			silent:   []string{printed},
+		},
+		{
+			name:     "output mutants not generated",
+			config:   `output = "skip"`,
+			mutators: "call-drop,return-flip",
+			wantCode: report.ExitClean,
+			want:     pick(greeterVerdicts, ofKinds("RETURN_BOOL_FLIP")),
+		},
+		{
+			name:     "a skip that matches no mutant is stale, one of an unselected kind is not",
+			config:   skipEntry(gone) + skipEntry(otherKind),
+			mutators: "call-drop",
+			wantCode: report.ExitClean,
+			want:     pick(greeterVerdicts, ofKinds("CALL_DROP")),
+			warned:   []string{gone},
+			silent:   []string{otherKind},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "greeter", dir)
+			writeConfig(t, dir, tt.config)
+			got := runJSON(t, dir, "all", "--mutators", tt.mutators)
+			got.check(t, tt.wantCode, tt.want)
+			got.checkWarnings(t, tt.warned, tt.silent)
+		})
+	}
+}
+
+func (o outcome) checkWarnings(t *testing.T, warned, silent []string) {
+	t.Helper()
+	for _, id := range warned {
+		if !strings.Contains(o.stderr, id) {
+			t.Errorf("stderr %q does not warn about %s", o.stderr, id)
+		}
+	}
+	for _, id := range silent {
+		if strings.Contains(o.stderr, id) {
+			t.Errorf("stderr %q mentions %s", o.stderr, id)
+		}
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	const skip = "[[skip]]\nid = \"greet.go:Welcome:CALL_DROP:1\"\nwhy = \"fixture\"\n"
+	tests := map[string]string{
+		"unknown output value": `output = "loud"`,
+		"empty why":            "[[skip]]\nid = \"greet.go:Welcome:CALL_DROP:1\"\nwhy = \"\"\n",
+		"empty id":             "[[skip]]\nid = \"\"\nwhy = \"fixture\"\n",
+		"duplicate id":         skip + "\n" + skip,
+		"unknown key":          "outputs = \"gap\"\n",
+		"unknown skip key":     skip + "reason = \"fixture\"\n",
+		"parse error":          "output = \n",
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "greeter", dir)
+			writeConfig(t, dir, content)
+			got := runJSON(t, dir, "all")
+			if got.code != report.ExitUnmeasurable || got.stdout != "" || !strings.Contains(got.stderr, configFile) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2, no results and the config file named on stderr",
+					got.code, got.stdout, got.stderr)
+			}
+		})
+	}
 }
 
 func TestNothingToMutate(t *testing.T) {

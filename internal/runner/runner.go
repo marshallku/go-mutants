@@ -106,9 +106,10 @@ func (c Config) execute(ctx context.Context, m mutant.Mutant, timeout time.Durat
 	if err != nil {
 		return verdict{}, err
 	}
+	// Without -vet=off a mutant that only vet objects to fails the build and reads as NOT_VIABLE.
 	out := goTest(ctx, invocation{
 		root:     c.Root,
-		args:     []string{"-failfast", "-timeout", timeout.String(), "-overlay", overlay, m.Pkg},
+		args:     []string{"-failfast", "-vet=off", "-timeout", timeout.String(), "-overlay", overlay, m.Pkg},
 		deadline: timeout + buildAllowance,
 	})
 	return classify(out, m.Pkg), nil
