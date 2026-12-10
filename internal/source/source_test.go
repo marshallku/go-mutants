@@ -28,7 +28,7 @@ func TestLoad(t *testing.T) {
 		"c/c.go":      pureGo,
 	})
 
-	module, err := source.Load(filepath.Join(root, "a"), []string{"example.com/fixture/..."})
+	module, err := source.Go{Dir: filepath.Join(root, "a")}.Load([]string{"example.com/fixture/..."})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestLoadErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root := testmod.Write(t, tt.files)
-			if module, err := source.Load(root, tt.patterns); err == nil {
+			if module, err := (source.Go{Dir: root}).Load(tt.patterns); err == nil {
 				t.Errorf("Load = %+v, want an error", module)
 			}
 		})
@@ -116,16 +116,25 @@ func TestLoadErrors(t *testing.T) {
 	const notInModule = "not inside a Go module"
 
 	t.Run("no go.mod", func(t *testing.T) {
-		_, err := source.Load(t.TempDir(), []string{"./..."})
+		_, err := source.Go{Dir: t.TempDir()}.Load([]string{"./..."})
 		if err == nil || !strings.Contains(err.Error(), notInModule) {
 			t.Errorf("Load error = %v, want one saying %q", err, notInModule)
+		}
+	})
+
+	t.Run("no go.mod with workspaces turned off", func(t *testing.T) {
+		t.Setenv("GOWORK", "off")
+		const noWorkspace = "(no go.mod found)"
+		_, err := source.Go{Dir: t.TempDir()}.Load([]string{"./..."})
+		if err == nil || !strings.Contains(err.Error(), noWorkspace) {
+			t.Errorf("Load error = %v, want one saying %q", err, noWorkspace)
 		}
 	})
 
 	t.Run("module mode off", func(t *testing.T) {
 		root := testmod.Write(t, map[string]string{"a/a.go": "package a\n"})
 		t.Setenv("GO111MODULE", "off")
-		_, err := source.Load(root, []string{"./..."})
+		_, err := source.Go{Dir: root}.Load([]string{"./..."})
 		if err == nil || !strings.Contains(err.Error(), notInModule) {
 			t.Errorf("Load error = %v, want one saying %q", err, notInModule)
 		}

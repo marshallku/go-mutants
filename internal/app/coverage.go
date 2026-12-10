@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	coverDirPattern  = "go-mutants-cover-"
+	runDirPattern    = "go-mutants-"
 	coverProfileName = "cover.out"
 )
 

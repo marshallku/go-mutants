@@ -160,6 +160,17 @@ func TestRunBaselineFailures(t *testing.T) {
 			check: func(err error) bool { return strings.Contains(err.Error(), "undefined: c") },
 		},
 		{
+			name: "failing test after 64 MiB of output",
+			files: map[string]string{
+				"calc/calc.go":      strings.NewReplacer("package flood", "package calc", "return 1\n", "return 65536\n").Replace(floodSrc),
+				"calc/calc_test.go": strings.Replace(floodTests, "package flood", "package calc", 1),
+			},
+			check: func(err error) bool {
+				return strings.Contains(err.Error(), "[earlier output dropped]") &&
+					strings.Contains(err.Error(), "printed 65536 lines of 1023 bytes") && len(err.Error()) < 1<<20
+			},
+		},
+		{
 			name:      "go not executable",
 			files:     map[string]string{"calc/calc.go": calcSrc, "calc/calc_test.go": calcTests},
 			withoutGo: true,

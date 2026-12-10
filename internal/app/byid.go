@@ -39,7 +39,12 @@ func executeByID(ctx context.Context, inv invocation, opts options) (int, error)
 	if opts.command == cmdShow {
 		return show(inv, f)
 	}
-	results, err := runMutants(ctx, opts.runnerConfig(f.root), []mutant.Mutant{f.mutant}, opts.coverage(f.cover))
+	mutants := []mutant.Mutant{f.mutant}
+	cfg := opts.runnerConfig(inv, f.root)
+	if cfg.Dependents, err = opts.dependentsOf(inv, f.root, mutants); err != nil {
+		return 0, err
+	}
+	results, err := runMutants(ctx, cfg, mutants, opts.coverage(f.cover))
 	if err != nil {
 		return 0, err
 	}
@@ -75,7 +80,7 @@ func findByID(inv invocation, opts options) (found, error) {
 	if err != nil {
 		return found{}, err
 	}
-	module, err := source.Load(inv.dir, []string{filepath.Join(root, filepath.FromSlash(path.Dir(id.File)))})
+	module, err := inv.golang().Load([]string{filepath.Join(root, filepath.FromSlash(path.Dir(id.File)))})
 	if err != nil {
 		return found{}, err
 	}

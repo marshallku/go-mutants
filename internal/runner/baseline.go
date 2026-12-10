@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -20,11 +19,16 @@ const testedFormat = "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}
 type Suite struct {
 	// Root is the module root; go test runs there.
 	Root string
+	// TempDir is where the go command keeps its work directories; the caller removes it. "" is the system's.
+	TempDir string
 	// Packages holds import paths of packages in the module.
 	Packages []string
-	// CoverProfile, when set, is the file that receives the cover profile of the packages that have tests, each
-	// measured by its own tests. Nothing is written when no package has tests.
+	// CoverProfile, when set, is the file that receives the cover profile of the packages that have tests.
+	// Nothing is written when no package has tests.
 	CoverProfile string
+	// CoverPackages holds the import paths whose coverage every test binary measures. Empty measures each
+	// package by its own tests only.
+	CoverPackages []string
 }
 
 type Baseline struct {
@@ -52,11 +56,13 @@ func RunBaseline(ctx context.Context, s Suite) (map[string]Baseline, error) {
 	if len(tested) == 0 {
 		return baselines, nil
 	}
-	args := tested
-	if s.CoverProfile != "" {
-		args = append([]string{"-coverprofile", s.CoverProfile}, tested...)
-	}
-	out := goTest(ctx, invocation{root: s.Root, args: args, deadline: baselineDeadline})
+	out := goTest(ctx, invocation{
+		root:     s.Root,
+		temp:     s.TempDir,
+		args:     append(s.coverArgs(), tested...),
+		packages: tested,
+		deadline: baselineDeadline,
+	})
 	if out.err != nil {
 		return nil, fmt.Errorf("baseline: %w", out.err)
 	}
@@ -64,16 +70,23 @@ func RunBaseline(ctx context.Context, s Suite) (map[string]Baseline, error) {
 		return nil, fmt.Errorf("baseline: go test did not finish within %s", baselineDeadline)
 	}
 	var failures []error
+	var unbuilt []string
 	for _, pkg := range tested {
-		end, ok := packageEnd(out.events, pkg)
+		run := out.packages[pkg]
 		switch {
-		case !ok:
+		case run.end == nil:
 			failures = append(failures, fmt.Errorf("%s: go test reported no result: %s", pkg, out.stderr))
-		case end.Action == actionFail:
-			failures = append(failures, fmt.Errorf("%s fails without any mutant:\n%s", pkg, output(out.events, pkg)))
+		case run.end.FailedBuild != "":
+			unbuilt = append(unbuilt, pkg)
+		case run.end.Action == actionFail:
+			failures = append(failures, fmt.Errorf("%s fails without any mutant:\n%s", pkg, run.output.String()))
 		default:
-			baselines[pkg] = Baseline{HasTests: end.Action == actionPass, Elapsed: elapsed(end)}
+			baselines[pkg] = Baseline{HasTests: run.end.Action == actionPass, Elapsed: elapsed(*run.end)}
 		}
+	}
+	if len(unbuilt) > 0 {
+		failures = append(failures,
+			fmt.Errorf("the tests of %s do not build:\n%s", strings.Join(unbuilt, ", "), out.buildOutput))
 	}
 	if len(failures) > 0 {
 		return nil, fmt.Errorf("baseline: %w", errors.Join(failures...))
@@ -84,11 +97,21 @@ func RunBaseline(ctx context.Context, s Suite) (map[string]Baseline, error) {
 	return baselines, nil
 }
 
+func (s Suite) coverArgs() []string {
+	if s.CoverProfile == "" {
+		return nil
+	}
+	args := []string{"-coverprofile", s.CoverProfile}
+	if len(s.CoverPackages) > 0 {
+		args = append(args, "-coverpkg", strings.Join(s.CoverPackages, ","))
+	}
+	return args
+}
+
 // packagesWithTests returns the packages of the suite that have test files. With a cover profile go test reports
 // a package without them as passed, so its events cannot tell the two apart.
 func packagesWithTests(ctx context.Context, s Suite) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-f", testedFormat}, s.Packages...)...)
-	cmd.Dir = s.Root
+	cmd := goCommand(ctx, s.Root, s.TempDir, append([]string{"list", "-f", testedFormat}, s.Packages...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

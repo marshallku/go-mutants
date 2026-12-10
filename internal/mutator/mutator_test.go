@@ -1077,7 +1077,7 @@ func TestGenerateFillsMutant(t *testing.T) {
 
 func loadFiles(t *testing.T, root string) map[string]*source.File {
 	t.Helper()
-	module, err := source.Load(root, []string{"./..."})
+	module, err := source.Go{Dir: root}.Load([]string{"./..."})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

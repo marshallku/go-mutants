@@ -25,7 +25,7 @@ func executeMutants(ctx context.Context, inv invocation, opts options) (int, err
 		FilterDisabled: p.sel.disabled,
 		OutputIsGap:    p.cfg.Output == config.OutputGap,
 	}
-	if run.Results, err = verdicts(ctx, inv, p.opts, p.sel); err != nil {
+	if run.Results, err = verdicts(ctx, inv, p); err != nil {
 		return 0, err
 	}
 	if err := writeReports(inv, p.opts, run); err != nil {
@@ -42,16 +42,18 @@ type plan struct {
 	opts options
 	cfg  config.Config
 	sel  selection
+	// dependents holds, by mutated package, the packages whose tests judge its mutants too; nil unless asked for.
+	dependents map[string][]string
 	// rejected reports that the patch file had a line that is not a mutant.
 	rejected bool
 }
 
 func prepare(inv invocation, opts options) (plan, error) {
-	module, err := source.Load(inv.dir, opts.patterns)
+	root, err := source.ModuleRoot(inv.dir)
 	if err != nil {
 		return plan{}, err
 	}
-	cfg, err := config.Load(module.Root)
+	cfg, err := config.Load(root)
 	if err != nil {
 		return plan{}, err
 	}
@@ -62,7 +64,11 @@ func prepare(inv invocation, opts options) (plan, error) {
 	if err != nil {
 		return plan{}, err
 	}
-	targets, err := newScope(module.Root, opts, inv.stderr)
+	targets, err := newScope(root, opts, inv.stderr)
+	if err != nil {
+		return plan{}, err
+	}
+	module, err := targets.load(inv, root, opts.patterns)
 	if err != nil {
 		return plan{}, err
 	}
@@ -81,7 +87,12 @@ func prepare(inv invocation, opts options) (plan, error) {
 	for _, id := range cfg.Stale(sel.generated) {
 		fmt.Fprintf(inv.stderr, "go-mutants: warning: %s skips %s, which is no longer generated\n", config.FileName, id)
 	}
-	return plan{opts: opts, cfg: cfg, sel: sel, rejected: rejected}, nil
+	dependents, err := opts.dependentsOf(inv, root, sel.mutants)
+	if err != nil {
+		return plan{}, err
+	}
+	targets.warnUnstagedTests(inv.stderr, module.Path, judgesOf(sel.mutants, dependents))
+	return plan{opts: opts, cfg: cfg, sel: sel, dependents: dependents, rejected: rejected}, nil
 }
 
 // loadPatches reads the patch file, when there is one, and reports every rejected line on stderr.
@@ -99,7 +110,8 @@ func loadPatches(inv invocation, file string, rules patch.Rules) ([]mutant.Mutan
 
 // verdicts returns the results of the selected mutants: PENDING for a list, otherwise the verdict of a run,
 // followed by the suppressed ones.
-func verdicts(ctx context.Context, inv invocation, opts options, sel selection) ([]mutant.Result, error) {
+func verdicts(ctx context.Context, inv invocation, p plan) ([]mutant.Result, error) {
+	opts, sel := p.opts, p.sel
 	if opts.list {
 		results := make([]mutant.Result, 0, len(sel.mutants)+len(sel.skipped))
 		for _, m := range sel.mutants {
@@ -107,10 +119,11 @@ func verdicts(ctx context.Context, inv invocation, opts options, sel selection) 
 		}
 		return append(results, sel.skipped...), nil
 	}
-	cfg := opts.runnerConfig(sel.root)
-	if p := newProgress(inv.stderr, opts, len(sel.mutants)); p != nil {
-		cfg.Done = p.step
-		defer p.clear()
+	cfg := opts.runnerConfig(inv, sel.root)
+	cfg.Dependents = p.dependents
+	if bar := newProgress(inv.stderr, opts, len(sel.mutants)); bar != nil {
+		cfg.Done = bar.step
+		defer bar.clear()
 	}
 	results, err := runMutants(ctx, cfg, sel.mutants, opts.coverage(sel.cover))
 	if err != nil {

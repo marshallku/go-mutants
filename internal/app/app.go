@@ -17,6 +17,7 @@ import (
 	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/report"
 	"github.com/marshallku/go-mutants/internal/runner"
+	"github.com/marshallku/go-mutants/internal/source"
 )
 
 // Run executes the command line args on the Go module containing the current directory and returns the exit code.
@@ -41,6 +42,8 @@ type invocation struct {
 	args   []string
 	stdout io.Writer
 	stderr io.Writer
+	// temp is the directory that takes every temporary file of the invocation and of the go commands it starts.
+	temp string
 }
 
 func (inv invocation) path(name string) string {
@@ -48,6 +51,10 @@ func (inv invocation) path(name string) string {
 		return name
 	}
 	return filepath.Join(inv.dir, name)
+}
+
+func (inv invocation) golang() source.Go {
+	return source.Go{Dir: inv.dir, TempDir: inv.temp}
 }
 
 func run(ctx context.Context, inv invocation) int {
@@ -58,11 +65,7 @@ func run(ctx context.Context, inv invocation) int {
 	if err != nil {
 		return report.ExitUnmeasurable
 	}
-	execute := executeByID
-	if opts.mutates() {
-		execute = executeMutants
-	}
-	code, err := execute(ctx, inv, opts)
+	code, err := runIn(ctx, inv, opts)
 	if err != nil {
 		fmt.Fprintf(inv.stderr, "go-mutants: %v\n", err)
 		return report.ExitUnmeasurable
@@ -70,24 +73,36 @@ func run(ctx context.Context, inv invocation) int {
 	return code
 }
 
-// runMutants runs the baseline of the mutants' packages and then the mutants with cfg, whose Baseline it fills.
-// With a probe the baseline also measures coverage, and cfg skips the mutants the probe finds unexecuted.
+// runIn executes the parsed command line with a temporary directory of its own, which is gone when it returns.
+func runIn(ctx context.Context, inv invocation, opts options) (_ int, err error) {
+	if inv.temp, err = os.MkdirTemp("", runDirPattern); err != nil {
+		return 0, err
+	}
+	defer func() {
+		err = errors.Join(err, os.RemoveAll(inv.temp))
+	}()
+	if opts.mutates() {
+		return executeMutants(ctx, inv, opts)
+	}
+	return executeByID(ctx, inv, opts)
+}
+
+// runMutants runs the baseline of the packages that judge the mutants, their own and cfg.Dependents, and then the
+// mutants with cfg, whose Baseline it fills. With a probe the baseline also measures coverage, and cfg skips the
+// mutants the probe finds unexecuted.
 func runMutants(
 	ctx context.Context, cfg runner.Config, mutants []mutant.Mutant, cover *probe,
 ) (_ []mutant.Result, err error) {
 	if len(mutants) == 0 {
 		return nil, nil
 	}
-	suite := runner.Suite{Root: cfg.Root, Packages: packagesOf(mutants)}
+	suite := runner.Suite{Root: cfg.Root, TempDir: cfg.TempDir, Packages: judgesOf(mutants, cfg.Dependents)}
 	if cover != nil {
-		dir, err := os.MkdirTemp("", coverDirPattern)
-		if err != nil {
-			return nil, err
+		suite.CoverProfile = filepath.Join(cfg.TempDir, coverProfileName)
+		// A dependent's tests count as executing the mutated code only when they measure the mutated packages.
+		if len(cfg.Dependents) > 0 {
+			suite.CoverPackages = packagesOf(mutants)
 		}
-		defer func() {
-			err = errors.Join(err, os.RemoveAll(dir))
-		}()
-		suite.CoverProfile = filepath.Join(dir, coverProfileName)
 	}
 	if cfg.Baseline, err = runner.RunBaseline(ctx, suite); err != nil {
 		return nil, err
@@ -112,6 +127,20 @@ func anyTested(baseline map[string]runner.Baseline) bool {
 		}
 	}
 	return false
+}
+
+// judgesOf returns the packages whose tests judge the mutants: their own, then the dependents of those.
+func judgesOf(mutants []mutant.Mutant, dependents map[string][]string) []string {
+	own := packagesOf(mutants)
+	judges := slices.Clone(own)
+	for _, pkg := range own {
+		for _, dependent := range dependents[pkg] {
+			if !slices.Contains(judges, dependent) {
+				judges = append(judges, dependent)
+			}
+		}
+	}
+	return judges
 }
 
 func packagesOf(mutants []mutant.Mutant) []string {

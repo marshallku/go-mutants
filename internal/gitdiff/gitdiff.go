@@ -21,6 +21,10 @@ type Diff struct {
 	// Dirty lists the files in Lines whose working tree content differs from the index, in git's path order.
 	// Their line numbers describe the index and do not match the file on disk. Only Staged fills it.
 	Dirty []string
+	// Unstaged lists the files whose working tree content the index does not hold: the tracked files changed
+	// since they were staged, in git's path order, then the untracked files below the queried directory that
+	// git does not ignore. Only Staged fills it.
+	Unstaged []string
 }
 
 // Base diffs the working tree of the repository containing dir against ref.
@@ -34,16 +38,31 @@ func Staged(dir string) (*Diff, error) {
 	if err != nil {
 		return nil, err
 	}
-	unstaged, err := git(dir, "diff", "--name-only", "-z")
+	changed, err := git(dir, "diff", "--name-only", "-z")
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.SplitSeq(string(unstaged), "\x00") {
+	untracked, err := git(dir, "ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names(changed) {
 		if _, staged := diff.Lines[name]; staged {
 			diff.Dirty = append(diff.Dirty, name)
 		}
 	}
+	diff.Unstaged = append(names(changed), names(untracked)...)
 	return diff, nil
+}
+
+// Indexed returns the staged content of the file at the slash-separated path name below dir.
+func Indexed(dir, name string) ([]byte, error) {
+	return git(dir, "show", ":./"+name)
+}
+
+// names splits the NUL-terminated paths that git prints with -z.
+func names(out []byte) []string {
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })
 }
 
 func load(dir, against string) (*Diff, error) {

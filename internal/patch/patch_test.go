@@ -55,7 +55,7 @@ func TestLoad(t *testing.T) {
 		"calc/skip.go": "//go:build ignore\n\npackage calc\n\nvar ignored = 1\n",
 		"util/util.go": "package util\n\nfunc One() int { return 1 }\n",
 	})
-	module, err := source.Load(root, []string{"./..."})
+	module, err := source.Go{Dir: root}.Load([]string{"./..."})
 	if err != nil {
 		t.Fatal(err)
 	}

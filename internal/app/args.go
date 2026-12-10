@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/marshallku/go-mutants/internal/config"
+	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/mutator"
 	"github.com/marshallku/go-mutants/internal/runner"
+	"github.com/marshallku/go-mutants/internal/source"
 )
 
 const (
@@ -23,6 +25,7 @@ const (
 	flagJobs        = "j"
 	flagTimeout     = "timeout"
 	flagMemoryLimit = "memory-limit"
+	flagDependents  = "dependents"
 
 	defaultPattern  = "./..."
 	defaultBase     = "HEAD"
@@ -46,6 +49,7 @@ type options struct {
 	workers     int
 	timeout     time.Duration
 	memoryLimit config.Size
+	dependents  bool
 	noCoverage  bool
 	json        bool
 	patch       string
@@ -117,6 +121,8 @@ func (o *options) register(fs *flag.FlagSet) {
 		fs.DurationVar(&o.timeout, flagTimeout, 0, "test timeout per mutant (default: derived from the baseline)")
 		fs.Func(flagMemoryLimit, "address space `size` a mutant's test binary may use, 0 for none (default 4GiB)",
 			o.setMemoryLimit)
+		fs.BoolVar(&o.dependents, flagDependents, false,
+			"also run the tests of the module's packages that import the mutated package")
 		fs.BoolVar(&o.noCoverage, "no-coverage", false, "run every mutant, also where no test executes the mutated code")
 		fs.BoolVar(&o.json, "json", false, "print one JSON object per mutant")
 	}
@@ -165,12 +171,39 @@ func (o options) withConfig(cfg config.Config) (options, error) {
 	if !o.set[flagMemoryLimit] {
 		o.memoryLimit = cfg.MemoryLimit
 	}
+	if !o.set[flagDependents] {
+		o.dependents = cfg.Dependents
+	}
 	return o, nil
 }
 
 // runnerConfig returns how the mutants of the module at root are run; run and show have no -j and use one worker.
-func (o options) runnerConfig(root string) runner.Config {
-	return runner.Config{Root: root, Workers: o.workers, Timeout: o.timeout, MemoryLimit: int64(o.memoryLimit)}
+func (o options) runnerConfig(inv invocation, root string) runner.Config {
+	return runner.Config{
+		Root:        root,
+		TempDir:     inv.temp,
+		Workers:     o.workers,
+		Timeout:     o.timeout,
+		MemoryLimit: int64(o.memoryLimit),
+	}
+}
+
+// dependentsOf returns, when the options ask for them, the packages of the module at root whose tests also judge
+// the mutants, by the import path of each mutated package: the ones that import it. It lists every package of
+// the module, whatever patterns selected the mutants.
+func (o options) dependentsOf(inv invocation, root string, mutants []mutant.Mutant) (map[string][]string, error) {
+	if !o.dependents || len(mutants) == 0 {
+		return nil, nil
+	}
+	graph, err := source.Go{Dir: root, TempDir: inv.temp}.Graph()
+	if err != nil {
+		return nil, err
+	}
+	dependents := map[string][]string{}
+	for _, pkg := range packagesOf(mutants) {
+		dependents[pkg] = graph.Dependents(pkg)
+	}
+	return dependents, nil
 }
 
 // coverage returns the probe for the baseline's cover profile, or nil when the options turn the check off.

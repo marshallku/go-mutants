@@ -269,7 +269,7 @@ func TestCheck(t *testing.T) {
 		},
 	}
 
-	module, err := source.Load(testmod.Write(t, fixtures), []string{"./..."})
+	module, err := source.Go{Dir: testmod.Write(t, fixtures)}.Load([]string{"./..."})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

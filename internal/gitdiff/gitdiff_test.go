@@ -285,13 +285,19 @@ func TestBaseAndStagedAgainstRealGit(t *testing.T) {
 	runGit(t, repo, "add", "mod/new name.go")
 	writeFile(t, filepath.Join(module, "a.go"), "package m\n\nvar later = 0\n\nvar a = 2\nvar d = 3\n")
 	writeFile(t, filepath.Join(module, "unstaged.go"), "package m\n\nvar u = 1\n")
+	writeFile(t, filepath.Join(module, "fresh.go"), "package m\n")
 
 	changed["mod/new name.go"] = map[int]bool{3: true}
 	staged, err := gitdiff.Staged(module)
 	if err != nil {
 		t.Fatalf("Staged: %v", err)
 	}
-	want := &gitdiff.Diff{Lines: changed, Prefix: "mod/", Dirty: []string{"mod/a.go"}}
+	want := &gitdiff.Diff{
+		Lines:    changed,
+		Prefix:   "mod/",
+		Dirty:    []string{"mod/a.go"},
+		Unstaged: []string{"mod/a.go", "mod/unstaged.go", "mod/fresh.go"},
+	}
 	if !reflect.DeepEqual(staged, want) {
 		t.Errorf("Staged = %+v, want %+v", staged, want)
 	}

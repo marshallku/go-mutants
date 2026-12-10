@@ -56,8 +56,10 @@ type Config struct {
 	// Timeout is the --timeout default; 0 leaves the built-in default.
 	Timeout time.Duration `toml:"timeout"`
 	// MemoryLimit is the --memory-limit default; 0 means no limit.
-	MemoryLimit Size   `toml:"memory_limit"`
-	Skips       []Skip `toml:"skip"`
+	MemoryLimit Size `toml:"memory_limit"`
+	// Dependents is the --dependents default.
+	Dependents bool   `toml:"dependents"`
+	Skips      []Skip `toml:"skip"`
 }
 
 // Load reads FileName in the module root. Without the file it returns the defaults. A file that does not

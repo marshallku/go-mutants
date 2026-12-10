@@ -2,8 +2,13 @@
 
 package runner
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
-// killGroupOnCancel keeps exec's default of killing only the go command; cmd.WaitDelay then bounds the wait for
+// stopGroupOnCancel keeps exec's default of killing only the go command; cmd.WaitDelay then bounds the wait for
 // a test binary that outlives it.
-func killGroupOnCancel(*exec.Cmd) {}
+func stopGroupOnCancel(context.Context, *exec.Cmd) (finished func()) {
+	return func() {}
+}

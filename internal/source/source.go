@@ -53,17 +53,33 @@ type File struct {
 const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 	packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule
 
-// Load loads the packages matching patterns from the module that contains dir. A missing go.mod, a failing
+// Go says how the go command runs for the module that contains Dir.
+type Go struct {
+	// Dir is the directory the go command runs in; it picks the module and anchors relative patterns.
+	Dir string
+	// TempDir is where the go command keeps its work directories; "" is the system's.
+	TempDir string
+}
+
+func (g Go) env() []string {
+	if g.TempDir == "" {
+		return os.Environ()
+	}
+	return append(os.Environ(), "GOTMPDIR="+g.TempDir)
+}
+
+// Load loads the packages matching patterns from the module that contains g.Dir. A missing go.mod, a failing
 // `go list`, and a package that does not parse or type-check are errors.
-func Load(dir string, patterns []string) (*Module, error) {
-	root, err := ModuleRoot(dir)
+func (g Go) Load(patterns []string) (*Module, error) {
+	root, err := ModuleRoot(g.Dir)
 	if err != nil {
 		return nil, err
 	}
 	sources := &sourceCache{bytes: map[string][]byte{}}
 	loaded, err := packages.Load(&packages.Config{
 		Mode:      loadMode,
-		Dir:       dir,
+		Dir:       g.Dir,
+		Env:       g.env(),
 		Fset:      token.NewFileSet(),
 		ParseFile: sources.parse,
 	}, patterns...)
@@ -84,21 +100,60 @@ func Load(dir string, patterns []string) (*Module, error) {
 	return module, nil
 }
 
-// ModuleRoot returns the absolute directory holding the go.mod of the module that contains dir.
+// Listed is a package as go list reports it, before anything is parsed or type-checked.
+type Listed struct {
+	ImportPath string
+	// GoFiles holds the absolute paths of the non-test Go files that the build constraints select.
+	GoFiles []string
+}
+
+// List returns the packages matching patterns from the module that contains g.Dir without compiling them, so a
+// package that does not type-check is listed like any other. A pattern that names no package is an error. The
+// files of overlay, content by absolute path, count as if they were on disk with that content.
+func (g Go) List(patterns []string, overlay map[string][]byte) ([]Listed, error) {
+	loaded, err := packages.Load(&packages.Config{
+		Mode:    packages.NeedName | packages.NeedFiles,
+		Dir:     g.Dir,
+		Env:     g.env(),
+		Overlay: overlay,
+	}, patterns...)
+	if err != nil {
+		return nil, fmt.Errorf("list packages: %w", err)
+	}
+	listed := make([]Listed, 0, len(loaded))
+	for _, p := range loaded {
+		if len(p.GoFiles) == 0 && len(p.Errors) > 0 {
+			return nil, fmt.Errorf("package %s: %w", p.PkgPath, p.Errors[0])
+		}
+		listed = append(listed, Listed{ImportPath: p.PkgPath, GoFiles: p.GoFiles})
+	}
+	return listed, nil
+}
+
+// goWorkOff is the GOWORK value that turns workspaces off.
+const goWorkOff = "off"
+
+// ModuleRoot returns the absolute directory holding the go.mod of the module that contains dir. The error for a
+// directory that only a go.work workspace contains names the workspace.
 func ModuleRoot(dir string) (string, error) {
-	cmd := exec.Command("go", "env", "GOMOD")
+	cmd := exec.Command("go", "env", "GOMOD", "GOWORK")
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("go env GOMOD: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+		return "", fmt.Errorf("go env GOMOD GOWORK: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
 	}
-	gomod := strings.TrimSpace(string(out))
-	if gomod == "" || gomod == os.DevNull {
-		return "", fmt.Errorf("%s is not inside a Go module (no go.mod found)", dir)
+	gomod, gowork, _ := strings.Cut(string(out), "\n")
+	gomod, gowork = strings.TrimSpace(gomod), strings.TrimSpace(gowork)
+	if gomod != "" && gomod != os.DevNull {
+		return filepath.Dir(gomod), nil
 	}
-	return filepath.Dir(gomod), nil
+	if gowork != "" && gowork != goWorkOff {
+		return "", fmt.Errorf("%s is not inside a Go module, only in the workspace of %s: "+
+			"run go-mutants inside one of the workspace's modules", dir, gowork)
+	}
+	return "", fmt.Errorf("%s is not inside a Go module (no go.mod found)", dir)
 }
 
 // sourceCache keeps the exact bytes each syntax tree was parsed from, so byte offsets always match the tree.

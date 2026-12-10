@@ -2,8 +2,14 @@ package app
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/marshallku/go-mutants/internal/config"
@@ -14,10 +20,20 @@ import (
 	"github.com/marshallku/go-mutants/internal/viable"
 )
 
+const testFileSuffix = "_test.go"
+
+// errAllDirty reports a staged diff whose target files were all skipped.
+var errAllDirty = errors.New("every staged file of the selected packages has unstaged changes, so nothing was " +
+	"measured: stage those changes or stash them first")
+
 // scope holds the target lines by module-relative path; all means every line of every file.
 type scope struct {
 	all   bool
 	lines map[string]map[int]bool
+	// skipped holds the staged files left out of lines because the working tree changed them again.
+	skipped map[string]bool
+	// unstagedTests holds the test files whose working tree content a staged diff does not see.
+	unstagedTests []string
 }
 
 func (s scope) coversFile(file string) bool {
@@ -37,20 +53,106 @@ func newScope(root string, opts options, stderr io.Writer) (scope, error) {
 		return scope{}, err
 	}
 	lines := map[string]map[int]bool{}
-	for path, set := range diff.Lines {
-		if rel, ok := strings.CutPrefix(path, diff.Prefix); ok {
+	for name, set := range diff.Lines {
+		if rel, ok := strings.CutPrefix(name, diff.Prefix); ok {
 			lines[rel] = set
 		}
 	}
-	for _, path := range diff.Dirty {
-		rel, ok := strings.CutPrefix(path, diff.Prefix)
+	targets := scope{lines: lines, skipped: map[string]bool{}}
+	for _, name := range diff.Dirty {
+		rel, ok := strings.CutPrefix(name, diff.Prefix)
 		if !ok {
 			continue
 		}
 		delete(lines, rel)
+		targets.skipped[rel] = true
 		fmt.Fprintf(stderr, "go-mutants: warning: skipping %s: its unstaged changes shift the staged line numbers\n", rel)
 	}
-	return scope{lines: lines}, nil
+	for _, name := range diff.Unstaged {
+		if rel, ok := strings.CutPrefix(name, diff.Prefix); ok && strings.HasSuffix(rel, testFileSuffix) {
+			targets.unstagedTests = append(targets.unstagedTests, rel)
+		}
+	}
+	return targets, nil
+}
+
+// load loads the packages the targets can lie in: for all, every package of the patterns; for a diff, only the
+// ones among them that hold a changed file, so that a package the change does not touch need not even compile.
+// A changed file that belongs to no package, as one under testdata or one the build constraints exclude, is
+// left alone. A staged diff that skipped every changed file of these packages is errAllDirty, and a skipped file
+// counts for the package it is staged in even when the working tree no longer has the file or its directory.
+func (s scope) load(inv invocation, root string, patterns []string) (*source.Module, error) {
+	if s.all {
+		return inv.golang().Load(patterns)
+	}
+	removed, err := s.removed(root)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := inv.golang().List(patterns, removed)
+	if err != nil {
+		return nil, err
+	}
+	targeted, skipped := absolute(root, s.lines), absolute(root, s.skipped)
+	var changed []string
+	dirty := false
+	for _, pkg := range listed {
+		if holdsAny(pkg, targeted) {
+			changed = append(changed, pkg.ImportPath)
+		}
+		dirty = dirty || holdsAny(pkg, skipped)
+	}
+	switch {
+	case len(changed) > 0:
+		return inv.golang().Load(changed)
+	case dirty:
+		return nil, errAllDirty
+	}
+	return &source.Module{Root: root}, nil
+}
+
+// removed returns the staged content, by absolute path, of the skipped files the working tree no longer has.
+func (s scope) removed(root string) (map[string][]byte, error) {
+	removed := map[string][]byte{}
+	for rel := range s.skipped {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if _, err := os.Lstat(abs); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		content, err := gitdiff.Indexed(root, rel)
+		if err != nil {
+			return nil, err
+		}
+		removed[abs] = content
+	}
+	return removed, nil
+}
+
+func holdsAny(pkg source.Listed, files map[string]bool) bool {
+	return slices.ContainsFunc(pkg.GoFiles, func(file string) bool { return files[file] })
+}
+
+func absolute[V any](root string, files map[string]V) map[string]bool {
+	paths := map[string]bool{}
+	for rel := range files {
+		paths[filepath.Join(root, filepath.FromSlash(rel))] = true
+	}
+	return paths
+}
+
+// warnUnstagedTests names on stderr the unstaged test files of the packages whose tests judge the mutants, given
+// by import path: a mutant of the staged code is run against the tests of the working tree.
+func (s scope) warnUnstagedTests(stderr io.Writer, modulePath string, judges []string) {
+	dirs := map[string]bool{}
+	for _, pkg := range judges {
+		dirs[path.Join(".", strings.TrimPrefix(pkg, modulePath))] = true
+	}
+	for _, file := range s.unstagedTests {
+		if dirs[path.Dir(file)] {
+			fmt.Fprintf(stderr, "go-mutants: warning: %s is not staged as it is in the working tree, "+
+				"and the tests run from the working tree\n", file)
+		}
+	}
 }
 
 func loadDiff(root string, opts options) (*gitdiff.Diff, error) {
