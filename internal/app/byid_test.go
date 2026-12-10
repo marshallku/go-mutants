@@ -52,6 +52,59 @@ func TestRunByID(t *testing.T) {
 	}
 }
 
+func TestRunByIDCoverage(t *testing.T) {
+	const (
+		// No test calls History.
+		uncalled = "stock/stock.go:Store.History:RETURN_ZERO:1"
+		// cmd/stockctl has no tests.
+		untested = "cmd/stockctl/main.go:main:CALL_DROP:1"
+	)
+	tests := []struct {
+		name       string
+		args       []string
+		id         string
+		want       verdict
+		wantDetail string
+		// ran tells whether go test ran the mutant, which takes time.
+		ran bool
+	}{
+		{
+			name:       "code that no test executes is not run",
+			args:       []string{"run", "--id", uncalled},
+			id:         uncalled,
+			want:       uncovered,
+			wantDetail: "no test of the package executes the mutated code",
+		},
+		{
+			name:       "a package without test files",
+			args:       []string{"run", "--id", untested},
+			id:         untested,
+			want:       uncovered,
+			wantDetail: "the package has no test files",
+		},
+		{
+			name: "without coverage the unexecuted mutant runs and survives",
+			args: []string{"run", "--id", uncalled, "--no-coverage"},
+			id:   uncalled,
+			want: lived,
+			ran:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "inventory", dir)
+			got := runJSON(t, dir, tt.args...)
+			got.check(t, report.ExitGaps, map[string]verdict{tt.id: tt.want})
+			line := got.extras[tt.id]
+			if line.Detail != tt.wantDetail || (line.ElapsedMs > 0) != tt.ran {
+				t.Errorf("detail %q, elapsed %d ms; want detail %q and a run: %v", line.Detail, line.ElapsedMs, tt.wantDetail, tt.ran)
+			}
+		})
+	}
+}
+
 func TestShow(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -1,8 +1,9 @@
-// Package coverage reads Go cover profiles and reports which source lines were never executed.
+// Package coverage reads Go cover profiles and reports which source ranges were never executed.
 package coverage
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -18,15 +19,24 @@ var (
 	blockLine  = regexp.MustCompile(`^(.+):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)$`)
 )
 
-// Profile records, per module-relative file and line, whether any coverage block spanning the line executed.
-type Profile struct {
-	files map[string]map[int]bool
+// Pos is a source position; Line and Col are 1-based and Col counts bytes, as in a cover profile.
+type Pos struct {
+	Line, Col int
 }
 
+func (p Pos) compare(q Pos) int {
+	return cmp.Or(cmp.Compare(p.Line, q.Line), cmp.Compare(p.Col, q.Col))
+}
+
+// Profile holds the coverage blocks of every file by module-relative path.
+type Profile struct {
+	files map[string][]block
+}
+
+// block is the half-open source range [start, end) that one counter stands for.
 type block struct {
-	file                                 string
-	startLine, startCol, endLine, endCol int
-	count                                int
+	start, end Pos
+	executed   bool
 }
 
 // Parse reads a cover profile as written by go test -coverprofile in any mode. Blocks of files outside modulePath
@@ -36,18 +46,16 @@ func Parse(r io.Reader, modulePath string) (*Profile, error) {
 	if err := readHeader(scanner); err != nil {
 		return nil, err
 	}
-	profile := &Profile{files: map[string]map[int]bool{}}
+	profile := &Profile{files: map[string][]block{}}
 	prefix := modulePath + "/"
 	for scanner.Scan() {
-		b, err := parseBlock(scanner.Text())
+		file, b, err := parseBlock(scanner.Text())
 		if err != nil {
 			return nil, err
 		}
-		rel, ok := strings.CutPrefix(b.file, prefix)
-		if !ok {
-			continue
+		if rel, ok := strings.CutPrefix(file, prefix); ok {
+			profile.files[rel] = append(profile.files[rel], b)
 		}
-		profile.add(rel, b)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read cover profile: %w", err)
@@ -55,11 +63,21 @@ func Parse(r io.Reader, modulePath string) (*Profile, error) {
 	return profile, nil
 }
 
-// Unexecuted reports whether line of the module-relative, slash-separated file lies inside at least one coverage
-// block and no block spanning it executed. Lines outside every block report false.
-func (p *Profile) Unexecuted(file string, line int) bool {
-	executed, inside := p.files[file][line]
-	return inside && !executed
+// Unexecuted reports whether the range [start, end) of the module-relative, slash-separated file lies within at
+// least one coverage block and no block it lies within executed. A range that no single block holds, such as one
+// outside every function or one that reaches past the end of its block, reports false.
+func (p *Profile) Unexecuted(file string, start, end Pos) bool {
+	inside := false
+	for _, b := range p.files[file] {
+		if b.start.compare(start) > 0 || end.compare(b.end) > 0 {
+			continue
+		}
+		if b.executed {
+			return false
+		}
+		inside = true
+	}
+	return inside
 }
 
 func readHeader(scanner *bufio.Scanner) error {
@@ -76,49 +94,22 @@ func readHeader(scanner *bufio.Scanner) error {
 	return nil
 }
 
-func parseBlock(text string) (block, error) {
+func parseBlock(text string) (string, block, error) {
 	m := blockLine.FindStringSubmatch(text)
 	if m == nil {
-		return block{}, fmt.Errorf("malformed cover profile line %q", text)
+		return "", block{}, fmt.Errorf("malformed cover profile line %q", text)
 	}
 	nums := make([]int, 0, len(m)-2)
 	for _, field := range m[2:] {
 		n, err := strconv.Atoi(field)
 		if err != nil {
-			return block{}, fmt.Errorf("malformed cover profile line %q: %w", text, err)
+			return "", block{}, fmt.Errorf("malformed cover profile line %q: %w", text, err)
 		}
 		nums = append(nums, n)
 	}
-	b := block{file: m[1], startLine: nums[0], startCol: nums[1], endLine: nums[2], endCol: nums[3], count: nums[5]}
-	if !b.valid() {
-		return block{}, fmt.Errorf("malformed cover profile line %q: invalid block range", text)
+	b := block{start: Pos{nums[0], nums[1]}, end: Pos{nums[2], nums[3]}, executed: nums[5] > 0}
+	if b.start.Line < 1 || b.start.Col < 1 || b.end.Line < 1 || b.end.Col < 1 || b.start.compare(b.end) > 0 {
+		return "", block{}, fmt.Errorf("malformed cover profile line %q: invalid block range", text)
 	}
-	return b, nil
-}
-
-func (b block) valid() bool {
-	if b.startLine < 1 || b.startCol < 1 || b.endLine < 1 || b.endCol < 1 {
-		return false
-	}
-	return b.startLine < b.endLine || (b.startLine == b.endLine && b.startCol <= b.endCol)
-}
-
-// lastLine is the last line holding part of the block. The end column is exclusive, and the cover tool ends a
-// multi-line body at column 1 of the closing-brace line, so that line is not part of the block.
-func (b block) lastLine() int {
-	if b.endCol == 1 {
-		return b.endLine - 1
-	}
-	return b.endLine
-}
-
-func (p *Profile) add(file string, b block) {
-	lines := p.files[file]
-	if lines == nil {
-		lines = map[int]bool{}
-		p.files[file] = lines
-	}
-	for line := b.startLine; line <= b.lastLine(); line++ {
-		lines[line] = lines[line] || b.count > 0
-	}
+	return m[1], b, nil
 }

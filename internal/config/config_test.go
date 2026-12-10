@@ -24,12 +24,12 @@ func TestLoad(t *testing.T) {
 		{
 			name:    "no file",
 			content: absent,
-			want:    config.Config{Output: config.OutputHint},
+			want:    config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputHint},
 		},
 		{
 			name:    "empty file",
 			content: "",
-			want:    config.Config{Output: config.OutputHint},
+			want:    config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputHint},
 		},
 		{
 			name: "output and skips",
@@ -43,7 +43,7 @@ why = "stdout only"
 id = "pkg/b.go:T.M:ERROR_BRANCH_SKIP:2"
 why = "cannot fail in tests"
 `,
-			want: config.Config{Output: config.OutputGap, Skips: []config.Skip{
+			want: config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputGap, Skips: []config.Skip{
 				{ID: "a.go:F:CALL_DROP:1", Why: "stdout only"},
 				{ID: "pkg/b.go:T.M:ERROR_BRANCH_SKIP:2", Why: "cannot fail in tests"},
 			}},
@@ -54,24 +54,37 @@ why = "cannot fail in tests"
 exclude = ["gen/**", "**/*_mock.go"]
 jobs = 1
 timeout = "1m30s"
+memory_limit = "512MiB"
 `,
 			want: config.Config{
-				Output:   config.OutputHint,
-				Mutators: "ast,arith",
-				Exclude:  []string{"gen/**", "**/*_mock.go"},
-				Jobs:     1,
-				Timeout:  90 * time.Second,
+				Output:      config.OutputHint,
+				Mutators:    "ast,arith",
+				Exclude:     []string{"gen/**", "**/*_mock.go"},
+				Jobs:        1,
+				Timeout:     90 * time.Second,
+				MemoryLimit: 512 * 1024 * 1024,
 			},
 		},
 		{
 			name:    "output skip",
 			content: `output = "skip"`,
-			want:    config.Config{Output: config.OutputSkip},
+			want:    config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputSkip},
 		},
+		{
+			name:    "memory limit in plain bytes",
+			content: `memory_limit = 2000000`,
+			want:    config.Config{MemoryLimit: 2000000, Output: config.OutputHint},
+		},
+		{
+			name:    "memory limit turned off",
+			content: `memory_limit = "0"`,
+			want:    config.Config{Output: config.OutputHint},
+		},
+		{name: "memory limit without a number", content: `memory_limit = "lots"`, wantErr: "lots"},
 		{
 			name:    "skips keep the default output",
 			content: "[[skip]]\nid = \"a.go:F:CALL_DROP:1\"\nwhy = \"x\"\n",
-			want: config.Config{Output: config.OutputHint, Skips: []config.Skip{
+			want: config.Config{MemoryLimit: config.DefaultMemoryLimit, Output: config.OutputHint, Skips: []config.Skip{
 				{ID: "a.go:F:CALL_DROP:1", Why: "x"},
 			}},
 		},
@@ -112,6 +125,45 @@ timeout = "1m30s"
 				t.Errorf("Load = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	tests := []struct {
+		text string
+		want config.Size
+		ok   bool
+	}{
+		{"0", 0, true},
+		{"1048576", 1048576, true},
+		{"512B", 512, true},
+		{"512MiB", 536870912, true},
+		{"4GiB", 4294967296, true},
+		{"1KiB", 1024, true},
+		{"1TiB", 1099511627776, true},
+		{"2GB", 2000000000, true},
+		{"3MB", 3000000, true},
+		{"5KB", 5000, true},
+		{"1TB", 1000000000000, true},
+		{"8388607TiB", 9223370937343148032, true},
+		{"8388608TiB", 0, false},
+		{"99999999999999999999", 0, false},
+		{"", 0, false},
+		{"GiB", 0, false},
+		{"-1GiB", 0, false},
+		{"+1GiB", 0, false},
+		{"1.5GiB", 0, false},
+		{"4 GiB", 0, false},
+		{"4gib", 0, false},
+		{"4G", 0, false},
+		{"4GiBs", 0, false},
+		{"0x10", 0, false},
+	}
+	for _, tt := range tests {
+		got, err := config.ParseSize(tt.text)
+		if (err == nil) != tt.ok || got != tt.want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d, ok %v", tt.text, got, err, tt.want, tt.ok)
+		}
 	}
 }
 

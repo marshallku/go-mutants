@@ -45,6 +45,33 @@ func readSchema(t *testing.T, path string) map[string]schemaVerdict {
 	return got
 }
 
+// readKillers decodes a --report-json file into the killedBy of every mutant by ID, nil where it has none.
+func readKillers(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Files map[string]struct {
+			Mutants []struct {
+				ID       string
+				KilledBy []string
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, file := range doc.Files {
+		for _, m := range file.Mutants {
+			got[m.ID] = m.KilledBy
+		}
+	}
+	return got
+}
+
 func runText(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
@@ -91,6 +118,42 @@ why = "fixture reason"
 		}
 		if !strings.Contains(string(page), survivor) {
 			t.Errorf("report.html does not name the survivor %s", survivor)
+		}
+	})
+	t.Run("survivors grouped by function, killers in the JSON report", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		copyFixture(t, "quota", dir)
+		code, stdout, stderr := runText(t, dir, "all", "--mutators", "cond-boundary", "--report-json", "report.json")
+		const wantText = `Gaps (1):
+  quota.go: Largest (1)
+    quota.go:Largest:COND_BOUNDARY:1  LIVED
+      quota.go:47
+      @@ -47 +47 @@
+      -		if v > top {
+      +		if v >= top {
+
+Output not verified (1):
+  quota.go: Remaining (1)
+    quota.go:Remaining:COND_BOUNDARY:1  LIVED
+      quota.go:37
+      @@ -37 +37 @@
+      -	if left <= 0 {
+      +	if left < 0 {
+
+3 mutants: KILLED 1, LIVED 2
+Pre-filter discarded 0 candidates.
+`
+		if code != report.ExitGaps || stdout != wantText {
+			t.Errorf("exit %d, stdout:\n%s\nwant 1 and:\n%s\nstderr: %s", code, stdout, wantText, stderr)
+		}
+		wantKillers := map[string][]string{
+			"quota.go:Charge:COND_BOUNDARY:2":    quotaKillers["quota.go:Charge:COND_BOUNDARY:2"],
+			"quota.go:Remaining:COND_BOUNDARY:1": nil,
+			"quota.go:Largest:COND_BOUNDARY:1":   nil,
+		}
+		if got := readKillers(t, filepath.Join(dir, "report.json")); !reflect.DeepEqual(got, wantKillers) {
+			t.Errorf("report.json killedBy %v, want %v", got, wantKillers)
 		}
 	})
 	t.Run("of a list", func(t *testing.T) {

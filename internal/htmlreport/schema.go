@@ -61,6 +61,7 @@ type schemaMutant struct {
 	Location     schemaLocation `json:"location"`
 	Status       string         `json:"status"`
 	StatusReason string         `json:"statusReason,omitempty"`
+	KilledBy     []string       `json:"killedBy,omitempty"`
 	Description  string         `json:"description"`
 	Replacement  string         `json:"replacement"`
 }
@@ -129,6 +130,7 @@ func schemaMutantOf(src []byte, lines lineIndex, r mutant.Result) (schemaMutant,
 		},
 		Status:       status,
 		StatusReason: reason,
+		KilledBy:     r.KilledBy,
 		Description:  description(r.Mutant),
 		Replacement:  edit.New,
 	}, nil

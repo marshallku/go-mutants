@@ -21,7 +21,9 @@ import (
 
 type Module struct {
 	// Root is the absolute directory that holds go.mod.
-	Root     string
+	Root string
+	// Path is the module path, which starts every import path in Packages; "" when Packages is empty.
+	Path     string
 	Packages []*Package
 }
 
@@ -49,7 +51,7 @@ type File struct {
 }
 
 const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-	packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo
+	packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule
 
 // Load loads the packages matching patterns from the module that contains dir. A missing go.mod, a failing
 // `go list`, and a package that does not parse or type-check are errors.
@@ -75,6 +77,9 @@ func Load(dir string, patterns []string) (*Module, error) {
 			return nil, err
 		}
 		module.Packages = append(module.Packages, pkg)
+		if p.Module != nil {
+			module.Path = p.Module.Path
+		}
 	}
 	return module, nil
 }

@@ -31,6 +31,7 @@ const (
 	afterAddID    = "stock/stock.go:Store.Add:PATCH:d03ec350"
 	beforeAddID   = "stock/stock.go:Store.Add:PATCH:1595b611"
 	brokenID      = "stock/stock.go:Store.History:PATCH:6f84f9e9"
+	forgottenID   = "stock/stock.go:Store.History:PATCH:d6505021"
 )
 
 var (
@@ -48,6 +49,9 @@ var (
 		"constructor renamed"}
 	// broken does not type-check: Store has no field missing.
 	broken = patchLine{stockFile, "@@ -64 +64 @@\n-\treturn s.history\n+\treturn s.missing\n", "a field that does not exist"}
+	// forgotten changes History, which no test calls. A patch runs all the same: coverage of the lines it
+	// replaces says nothing about the code it puts there.
+	forgotten = patchLine{stockFile, "@@ -64 +64 @@\n-\treturn s.history\n+\treturn nil\n", "history forgotten"}
 	// afterAdd appends to a history that TestAdd never reads.
 	afterAdd = patchLine{stockFile, "@@ -29,0 +30 @@\n+\ts.history = append(s.history, sku)\n", "history entry in Add"}
 	// beforeAdd zeroes the quantity that TestAdd checks.
@@ -126,6 +130,7 @@ func TestPatch(t *testing.T) {
 		patchLine{stockFile, swapped.Diff, ""},
 		patchLine{"stock/labels.go", labelEdit, "excluded"},
 		broken,
+		forgotten,
 	)
 
 	got := runJSON(t, dir, "all", "--mutators", "none", "--patch", patchFile, "--timeout", shortTimeout)
@@ -133,6 +138,7 @@ func TestPatch(t *testing.T) {
 		swappedID:     {status: mutant.StatusKilled, why: swapped.Why},
 		nameFromSKUID: {status: mutant.StatusLived, why: nameFromSKU.Why},
 		renamedID:     {status: mutant.StatusNotViable, why: renamed.Why},
+		forgottenID:   {status: mutant.StatusLived, why: forgotten.Why},
 	})
 	got.checkRejections(t, map[int]string{
 		4:  "test file",

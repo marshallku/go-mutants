@@ -12,7 +12,6 @@ import (
 	"github.com/marshallku/go-mutants/internal/mutator"
 	"github.com/marshallku/go-mutants/internal/patch"
 	"github.com/marshallku/go-mutants/internal/report"
-	"github.com/marshallku/go-mutants/internal/runner"
 	"github.com/marshallku/go-mutants/internal/source"
 	"github.com/marshallku/go-mutants/internal/viable"
 )
@@ -24,6 +23,7 @@ type found struct {
 	root      string
 	cfg       config.Config
 	filterOff bool
+	cover     probe
 }
 
 // executeByID runs the run and show subcommands. Without a state file, it loads the package of the ID's file and
@@ -39,7 +39,7 @@ func executeByID(ctx context.Context, inv invocation, opts options) (int, error)
 	if opts.command == cmdShow {
 		return show(inv, f)
 	}
-	results, err := runMutants(ctx, runner.Config{Root: f.root, Workers: 1, Timeout: opts.timeout}, []mutant.Mutant{f.mutant})
+	results, err := runMutants(ctx, opts.runnerConfig(f.root), []mutant.Mutant{f.mutant}, opts.coverage(f.cover))
 	if err != nil {
 		return 0, err
 	}
@@ -99,7 +99,11 @@ func findByID(inv invocation, opts options) (found, error) {
 	if !ok {
 		return found{}, fmt.Errorf("mutant %s does not compile: the pre-filter discards it", opts.id)
 	}
-	return found{mutant: checked, file: file, root: root, cfg: cfg, filterOff: filter.Disabled()}, nil
+	cover := probe{module: module.Path, sources: map[string][]byte{file.Abs: file.Src}}
+	if m.Kind != mutant.KindPatch {
+		cover.changes = map[string][]mutant.Edit{m.ID: m.Edits}
+	}
+	return found{mutant: checked, file: file, root: root, cfg: cfg, filterOff: filter.Disabled(), cover: cover}, nil
 }
 
 func targetFile(module *source.Module, rel string) *source.File {

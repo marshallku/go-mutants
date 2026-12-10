@@ -86,7 +86,7 @@ func TestRun(t *testing.T) {
 		mutants = append(mutants, tt.mutant)
 	}
 
-	baseline, err := runner.RunBaseline(t.Context(), root, []string{calcPkg, plainPkg})
+	baseline, err := runner.RunBaseline(t.Context(), runner.Suite{Root: root, Packages: []string{calcPkg, plainPkg}})
 	if err != nil {
 		t.Fatalf("RunBaseline: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestRunBaselineFailures(t *testing.T) {
 			if tt.withoutGo {
 				t.Setenv("PATH", "")
 			}
-			baseline, err := runner.RunBaseline(t.Context(), root, []string{calcPkg})
+			baseline, err := runner.RunBaseline(t.Context(), runner.Suite{Root: root, Packages: []string{calcPkg}})
 			if err == nil || !tt.check(err) {
 				t.Errorf("RunBaseline = %v, %v; want the %s reported", baseline, err, tt.name)
 			}

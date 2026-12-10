@@ -71,11 +71,14 @@ type jsonResult struct {
 	Tests     []string      `json:"tests"`
 	Hint      *mutant.Hint  `json:"hint"`
 	ElapsedMs int64         `json:"elapsedMs"`
+	KilledBy  []string      `json:"killedBy,omitempty"`
+	Detail    string        `json:"detail,omitempty"`
 	// Why is set for patch mutants only, which always carry one.
 	Why string `json:"why,omitempty"`
 }
 
-// WriteJSON writes one JSON object per result, ordered by file, line and ID.
+// WriteJSON writes one JSON object per result, ordered by file, line and ID. killedBy, detail and why are left
+// out when empty.
 func WriteJSON(w io.Writer, run Run) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -93,6 +96,8 @@ func WriteJSON(w io.Writer, run Run) error {
 			Diff:      diff,
 			Tests:     r.Tests,
 			ElapsedMs: r.Elapsed.Milliseconds(),
+			KilledBy:  r.KilledBy,
+			Detail:    r.Detail,
 			Why:       r.Mutant.Why,
 		}
 		if line.Tests == nil {
@@ -108,6 +113,11 @@ func WriteJSON(w io.Writer, run Run) error {
 	return nil
 }
 
+const (
+	resultIndent = "    "
+	detailIndent = "      "
+)
+
 var statusOrder = []mutant.Status{
 	mutant.StatusKilled,
 	mutant.StatusLived,
@@ -120,8 +130,8 @@ var statusOrder = []mutant.Status{
 }
 
 // WriteText writes the gaps first, then the survivors that only drop output, then the mutants that could not
-// be judged, then the mutants only listed and not run, each with its ID, position and diff, and ends with the
-// count per status and the pre-filter summary.
+// be judged, then the mutants only listed and not run, each section grouped by file and function and each
+// mutant with its ID, position, detail and diff, and ends with the count per status and the pre-filter summary.
 func WriteText(w io.Writer, run Run) error {
 	results := sorted(run.Results)
 	sections := []struct {
@@ -153,21 +163,50 @@ func writeSection(out *strings.Builder, title string, results []mutant.Result, s
 		return nil
 	}
 	fmt.Fprintf(out, "%s (%d):\n", title, len(results))
-	for _, r := range results {
-		diff, err := diffOf(sources, r.Mutant)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "  %s  %s\n", r.Mutant.ID, r.Status)
-		fmt.Fprintf(out, "    %s:%d\n", r.Mutant.File, r.Mutant.Line)
-		if r.Detail != "" {
-			fmt.Fprintf(out, "    %s\n", strings.ReplaceAll(r.Detail, "\n", "\n    "))
-		}
-		for line := range strings.Lines(diff) {
-			out.WriteString("    " + line)
+	for _, group := range byFunction(results) {
+		fmt.Fprintf(out, "  %s: %s (%d)\n", group[0].Mutant.File, group[0].Mutant.Func, len(group))
+		for _, r := range group {
+			if err := writeResult(out, r, sources); err != nil {
+				return err
+			}
 		}
 	}
 	out.WriteString("\n")
+	return nil
+}
+
+// byFunction groups results that are sorted by file into one group per function of a file, in the order each
+// function first appears; code outside every function may surround the functions of its file.
+func byFunction(results []mutant.Result) [][]mutant.Result {
+	type function struct{ file, name string }
+	index := map[function]int{}
+	var groups [][]mutant.Result
+	for _, r := range results {
+		key := function{r.Mutant.File, r.Mutant.Func}
+		i, seen := index[key]
+		if !seen {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], r)
+	}
+	return groups
+}
+
+func writeResult(out *strings.Builder, r mutant.Result, sources map[string][]byte) error {
+	diff, err := diffOf(sources, r.Mutant)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s%s  %s\n", resultIndent, r.Mutant.ID, r.Status)
+	fmt.Fprintf(out, "%s%s:%d\n", detailIndent, r.Mutant.File, r.Mutant.Line)
+	if r.Detail != "" {
+		fmt.Fprintf(out, "%s%s\n", detailIndent, strings.ReplaceAll(r.Detail, "\n", "\n"+detailIndent))
+	}
+	for line := range strings.Lines(diff) {
+		out.WriteString(detailIndent + line)
+	}
 	return nil
 }
 

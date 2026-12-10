@@ -3,6 +3,7 @@ package mutator
 import (
 	"bytes"
 	"go/ast"
+	"go/constant"
 	"go/types"
 
 	"github.com/marshallku/go-mutants/internal/mutant"
@@ -49,8 +50,9 @@ func findFieldDrop(p *pass, n ast.Node, _ []ast.Node) []candidate {
 	return found
 }
 
-// setsZeroValue reports whether a struct field is set to the literal false, 0, "" or nil that it would hold
-// anyway. A non-nil literal stored in an interface field is not that field's zero value.
+// setsZeroValue reports whether a struct field is set to nil or to a constant equal to the zero value that it
+// would hold anyway, however the constant is spelled. A non-nil constant stored in an interface field is not
+// that field's zero value.
 func (p *pass) setsZeroValue(kv *ast.KeyValueExpr) bool {
 	if p.isUniverse(kv.Value, "nil") {
 		return true
@@ -58,10 +60,19 @@ func (p *pass) setsZeroValue(kv *ast.KeyValueExpr) bool {
 	if types.IsInterface(p.info.TypeOf(kv.Key)) {
 		return false
 	}
-	if lit, ok := ast.Unparen(kv.Value).(*ast.BasicLit); ok {
-		return lit.Value == "0" || lit.Value == `""`
+	value := p.info.Types[kv.Value].Value
+	if value == nil {
+		return false
 	}
-	return p.isUniverse(kv.Value, "false")
+	switch value.Kind() {
+	case constant.Bool:
+		return !constant.BoolVal(value)
+	case constant.String:
+		return constant.StringVal(value) == ""
+	case constant.Int, constant.Float, constant.Complex:
+		return constant.Sign(value) == 0
+	}
+	return false
 }
 
 // elementRemoval deletes element i together with the comma that separates it from its neighbours.

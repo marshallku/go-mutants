@@ -20,7 +20,11 @@ import (
 )
 
 // Run executes the command line args on the Go module containing the current directory and returns the exit code.
+// It also answers the hidden subcommand through which a mutant run starts its test binary under a memory limit.
 func Run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == runner.LimitCommand {
+		return runner.ExecLimited(args[1:], stderr)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dir, err := os.Getwd()
@@ -67,21 +71,47 @@ func run(ctx context.Context, inv invocation) int {
 }
 
 // runMutants runs the baseline of the mutants' packages and then the mutants with cfg, whose Baseline it fills.
-// Without mutants it runs nothing: go test without a package argument would test the package in the module root.
-func runMutants(ctx context.Context, cfg runner.Config, mutants []mutant.Mutant) ([]mutant.Result, error) {
+// With a probe the baseline also measures coverage, and cfg skips the mutants the probe finds unexecuted.
+func runMutants(
+	ctx context.Context, cfg runner.Config, mutants []mutant.Mutant, cover *probe,
+) (_ []mutant.Result, err error) {
 	if len(mutants) == 0 {
 		return nil, nil
 	}
-	baseline, err := runner.RunBaseline(ctx, cfg.Root, packagesOf(mutants))
-	if err != nil {
+	suite := runner.Suite{Root: cfg.Root, Packages: packagesOf(mutants)}
+	if cover != nil {
+		dir, err := os.MkdirTemp("", coverDirPattern)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}()
+		suite.CoverProfile = filepath.Join(dir, coverProfileName)
+	}
+	if cfg.Baseline, err = runner.RunBaseline(ctx, suite); err != nil {
 		return nil, err
 	}
-	cfg.Baseline = baseline
+	if cover != nil && anyTested(cfg.Baseline) {
+		if cfg.Unexecuted, err = cover.unexecuted(suite.CoverProfile); err != nil {
+			return nil, err
+		}
+	}
 	results := runner.Run(ctx, cfg, mutants)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("interrupted: %w", err)
 	}
 	return results, nil
+}
+
+// anyTested reports whether the baseline ran a test, without which it writes no cover profile.
+func anyTested(baseline map[string]runner.Baseline) bool {
+	for _, b := range baseline {
+		if b.HasTests {
+			return true
+		}
+	}
+	return false
 }
 
 func packagesOf(mutants []mutant.Mutant) []string {

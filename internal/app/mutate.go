@@ -9,7 +9,6 @@ import (
 	"github.com/marshallku/go-mutants/internal/mutator"
 	"github.com/marshallku/go-mutants/internal/patch"
 	"github.com/marshallku/go-mutants/internal/report"
-	"github.com/marshallku/go-mutants/internal/runner"
 	"github.com/marshallku/go-mutants/internal/source"
 )
 
@@ -108,12 +107,12 @@ func verdicts(ctx context.Context, inv invocation, opts options, sel selection) 
 		}
 		return append(results, sel.skipped...), nil
 	}
-	cfg := runner.Config{Root: sel.root, Workers: opts.workers, Timeout: opts.timeout}
+	cfg := opts.runnerConfig(sel.root)
 	if p := newProgress(inv.stderr, opts, len(sel.mutants)); p != nil {
 		cfg.Done = p.step
 		defer p.clear()
 	}
-	results, err := runMutants(ctx, cfg, sel.mutants)
+	results, err := runMutants(ctx, cfg, sel.mutants, opts.coverage(sel.cover))
 	if err != nil {
 		return nil, err
 	}

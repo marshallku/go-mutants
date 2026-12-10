@@ -30,11 +30,15 @@ func findErrorBranch(p *pass, n ast.Node, stack []ast.Node) []candidate {
 		return nil
 	}
 	end := p.offset(stmt.Cond.End())
-	return []candidate{{
+	found := candidate{
 		pos:        stmt.Pos(),
 		edit:       mutant.Edit{Start: end, End: end, New: " && false"},
 		equivalent: p.assignedFromStdStreamWrite(checked, stmt, stack),
-	}}
+	}
+	if p.onlyOutput(stmt) {
+		found.hint = mutant.HintOutput
+	}
+	return []candidate{found}
 }
 
 func (p *pass) nilComparedError(cond ast.Expr) ast.Expr {

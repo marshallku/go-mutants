@@ -55,9 +55,9 @@ var inventoryVerdicts = map[string]verdict{
 	"stock/stock.go:Store.Restock:CALL_DROP:1": lived,
 	// Needs the blank "log" import; nobody reads the log.
 	"stock/stock.go:Store.Restock:CALL_DROP:2": livedOut,
-	// InStock is only asked about a known SKU.
+	// InStock is only asked about a known SKU: the error check runs, the return in its branch never does.
 	"stock/stock.go:Store.InStock:ERROR_BRANCH_SKIP:1": lived,
-	"stock/stock.go:Store.InStock:RETURN_BOOL_FLIP:1":  lived,
+	"stock/stock.go:Store.InStock:RETURN_BOOL_FLIP:1":  uncovered,
 	// The known SKU takes the error return.
 	"stock/stock.go:Store.InStock:COND_NEGATE:1": killed,
 	// Needs `_ = item`; TestInStock gets false.
@@ -68,8 +68,8 @@ var inventoryVerdicts = map[string]verdict{
 	"stock/stock.go:Store.Drain:RETURN_ZERO:1": killed,
 	// The quantity grows, so the item never empties.
 	"stock/stock.go:Store.Drain:INCDEC:1": timedOut,
-	// No test reads History.
-	"stock/stock.go:Store.History:RETURN_ZERO:1": lived,
+	// No test calls History; TestRestock fills it through note.
+	"stock/stock.go:Store.History:RETURN_ZERO:1": uncovered,
 	"stock/stock.go:Store.note:APPEND_SKIP:1":    lived,
 	// TestSortedSKUs gets nothing back; dropping the append needs `_ = item` in the loop body.
 	"stock/stock.go:SortedSKUs:LOOP_BREAK:1":  killed,
@@ -89,12 +89,13 @@ var inventoryVerdicts = map[string]verdict{
 	"stock/stock.go:Item.empty:RETURN_BOOL_FLIP:1": timedOut,
 	// TestInStock sees a full item reported empty.
 	"stock/stock.go:Item.empty:RETURN_BOOL_FLIP:2": killed,
-	// TestLabel asks for "hw" only.
+	// TestLabel asks for "hw" only. The map literal is package-level code, which no coverage block spans, so
+	// its mutants run.
 	"stock/labels.go:_:FIELD_DROP:1": killed,
 	"stock/labels.go:_:FIELD_DROP:2": lived,
-	// Needs `_ = label` in the if body.
+	// Needs `_ = label` in the if body; the return for an unknown category never runs.
 	"stock/labels.go:Label:RETURN_ZERO:1": killed,
-	"stock/labels.go:Label:RETURN_ZERO:2": lived,
+	"stock/labels.go:Label:RETURN_ZERO:2": uncovered,
 	// cmd/stockctl has no tests.
 	"cmd/stockctl/main.go:main:CALL_DROP:1": uncovered,
 	"cmd/stockctl/main.go:main:CALL_DROP:2": {status: mutant.StatusNotCovered, hint: mutant.HintOutput},
@@ -188,12 +189,12 @@ var meterVerdicts = map[string]verdict{
 	"meter.go:Grant:BITWISE:1":   killed,
 	"meter.go:Has:BITWISE:1":     lived,
 	"meter.go:Has:COND_NEGATE:1": killed,
-	// TestMeter adds once, never reads spikes and drops what Settle returns.
+	// TestMeter adds 30 units once, which is no spike, never reads spikes and drops what Settle returns.
 	"meter.go:Meter.Add:ARITH:1":         killed,
 	"meter.go:Meter.Add:ASSIGN_OP:1":     lived,
 	"meter.go:Meter.Add:COND_BOUNDARY:1": lived,
 	"meter.go:Meter.Add:COND_NEGATE:1":   lived,
-	"meter.go:Meter.Add:INCDEC:1":        lived,
+	"meter.go:Meter.Add:INCDEC:1":        uncovered,
 	"meter.go:Meter.Settle:NEGATION:1":   lived,
 }
 
@@ -232,8 +233,16 @@ func ids(names ...string) func(string) bool {
 type outcome struct {
 	code     int
 	verdicts map[string]verdict
-	stdout   string
-	stderr   string
+	// extras holds what a JSON line says beyond the verdict, by mutant ID.
+	extras map[string]extra
+	stdout string
+	stderr string
+}
+
+type extra struct {
+	Detail    string
+	KilledBy  []string
+	ElapsedMs int64
 }
 
 // runJSON runs the tool with --json from dir and collects the verdict of every reported mutant.
@@ -242,7 +251,8 @@ func runJSON(t *testing.T, dir string, args ...string) outcome {
 	var stdout, stderr strings.Builder
 	args = append(args[:1:1], append([]string{"--json"}, args[1:]...)...)
 	code := run(t.Context(), invocation{dir: dir, args: args, stdout: &stdout, stderr: &stderr})
-	got := outcome{code: code, verdicts: map[string]verdict{}, stdout: stdout.String(), stderr: stderr.String()}
+	got := outcome{code: code, verdicts: map[string]verdict{}, extras: map[string]extra{}}
+	got.stdout, got.stderr = stdout.String(), stderr.String()
 	scanner := bufio.NewScanner(strings.NewReader(got.stdout))
 	for scanner.Scan() {
 		var line struct {
@@ -250,6 +260,7 @@ func runJSON(t *testing.T, dir string, args ...string) outcome {
 			Status mutant.Status
 			Hint   *mutant.Hint
 			Why    string
+			extra
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
 			t.Fatalf("stdout line %q: %v", scanner.Text(), err)
@@ -262,6 +273,7 @@ func runJSON(t *testing.T, dir string, args ...string) outcome {
 			t.Errorf("%s reported twice", line.ID)
 		}
 		got.verdicts[line.ID] = v
+		got.extras[line.ID] = line.extra
 	}
 	return got
 }
@@ -329,6 +341,13 @@ func TestAll(t *testing.T) {
 			args:     []string{"all"},
 			wantCode: report.ExitClean,
 			want:     greeterVerdicts,
+		},
+		{
+			name:     "survivors of a condition that only guards output, alone",
+			fixture:  "quota",
+			args:     []string{"all", "--mutators", "cond-negate"},
+			wantCode: report.ExitClean,
+			want:     pick(quotaVerdicts, ofKinds("COND_NEGATE")),
 		},
 		{
 			name:     "ast kinds",
@@ -472,6 +491,23 @@ func TestDiff(t *testing.T) {
 		got.check(t, report.ExitGaps, pick(inventoryVerdicts, ids(addLineV...)))
 		got.checkWarnings(t, []string{gone}, []string{otherLine, untouchedGo})
 	})
+}
+
+func TestDiffWithoutCommit(t *testing.T) {
+	const want = "go-mutants: the git repository has no commit yet, so there is nothing to diff against: " +
+		"commit first, or mutate every line with the all subcommand\n"
+	dir := t.TempDir()
+	copyFixture(t, "greeter", dir)
+	git(t, dir, "init", "--quiet")
+	git(t, dir, "add", "--all")
+	for _, args := range [][]string{{"diff"}, {"diff", "--staged"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			if code, stdout, stderr := runText(t, dir, args...); code != report.ExitUnmeasurable || stdout != "" || stderr != want {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 2 and only %q on stderr", code, stdout, stderr, want)
+			}
+		})
+	}
 }
 
 func writeConfig(t *testing.T, dir, content string) {
@@ -619,6 +655,7 @@ func TestUsageErrors(t *testing.T) {
 		"base on all":        {"all", "--base", "HEAD"},
 		"zero workers":       {"all", "-j", "0"},
 		"negative timeout":   {"all", "--timeout", "-1s"},
+		"memory limit unit":  {"all", "--memory-limit", "4G"},
 		"unknown mutator":    {"all", "--mutators", "no-such-kind"},
 		"unloadable pattern": {"all", "./no-such-dir"},
 		"diff outside git":   {"diff"},

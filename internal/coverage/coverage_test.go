@@ -21,36 +21,43 @@ example.com/mod/a.go:30.2,30.12 1 3
 example.com/mod/a.go:30.2,30.12 1 0
 example.com/mod/a.go:31.2,31.12 1 0
 example.com/mod/a.go:31.2,31.12 1 0
+example.com/mod/a.go:40.9,40.9 0 0
 example.com/mod/sub/s.go:2.2,2.8 1 0
 example.com/mod2/b.go:3.2,3.10 1 0
-other.org/x/a.go:40.2,40.9 1 0
+other.org/x/a.go:50.2,50.9 1 0
 `
+
+func at(line, col int) coverage.Pos {
+	return coverage.Pos{Line: line, Col: col}
+}
 
 func TestUnexecuted(t *testing.T) {
 	tests := []struct {
-		name    string
-		profile string
-		file    string
-		line    int
-		want    bool
+		name       string
+		profile    string
+		file       string
+		start, end coverage.Pos
+		want       bool
 	}{
-		{"executed block", literalProfile, "a.go", 4, false},
-		{"line before any block", literalProfile, "a.go", 1, false},
-		{"line between blocks", literalProfile, "a.go", 6, false},
-		{"first line of unexecuted block", literalProfile, "a.go", 7, true},
-		{"inner line of unexecuted block", literalProfile, "a.go", 8, true},
-		{"block ending at column 1 excludes that line", literalProfile, "a.go", 9, false},
-		{"block ending past column 1 includes that line", literalProfile, "a.go", 13, true},
-		{"line after block", literalProfile, "a.go", 14, false},
-		{"overlap outer only", literalProfile, "a.go", 20, true},
-		{"overlap with executed inner block", literalProfile, "a.go", 21, false},
-		{"duplicate blocks add counts", literalProfile, "a.go", 30, false},
-		{"duplicate unexecuted blocks", literalProfile, "a.go", 31, true},
-		{"subpackage file", literalProfile, "sub/s.go", 2, true},
-		{"unknown file", literalProfile, "c.go", 3, false},
-		{"module path sharing a prefix", literalProfile, "2/b.go", 3, false},
-		{"same file name in another module", literalProfile, "a.go", 40, false},
-		{"header-only profile", "mode: set\n", "a.go", 4, false},
+		{"inside an executed block", literalProfile, "a.go", at(4, 1), at(4, 5), false},
+		{"before any block", literalProfile, "a.go", at(1, 1), at(1, 8), false},
+		{"between blocks", literalProfile, "a.go", at(6, 1), at(6, 3), false},
+		{"a whole unexecuted block", literalProfile, "a.go", at(7, 3), at(9, 1), true},
+		{"inside an unexecuted block", literalProfile, "a.go", at(8, 4), at(8, 9), true},
+		{"starting one column before the block", literalProfile, "a.go", at(7, 2), at(8, 1), false},
+		{"ending one column past the block", literalProfile, "a.go", at(8, 4), at(9, 2), false},
+		{"reaching from one unexecuted block into the next", literalProfile, "a.go", at(8, 4), at(12, 2), false},
+		{"on the last column of a block", literalProfile, "a.go", at(13, 3), at(13, 4), true},
+		{"inside the outer of two overlapping blocks only", literalProfile, "a.go", at(20, 3), at(20, 6), true},
+		{"inside an executed block within an unexecuted one", literalProfile, "a.go", at(21, 4), at(21, 6), false},
+		{"a block listed twice, executed once", literalProfile, "a.go", at(30, 3), at(30, 5), false},
+		{"a block listed twice, never executed", literalProfile, "a.go", at(31, 3), at(31, 5), true},
+		{"at an empty block", literalProfile, "a.go", at(40, 9), at(40, 10), false},
+		{"subpackage file", literalProfile, "sub/s.go", at(2, 3), at(2, 5), true},
+		{"unknown file", literalProfile, "c.go", at(3, 2), at(3, 4), false},
+		{"module path sharing a prefix", literalProfile, "2/b.go", at(3, 3), at(3, 5), false},
+		{"same file name in another module", literalProfile, "a.go", at(50, 3), at(50, 5), false},
+		{"header-only profile", "mode: set\n", "a.go", at(4, 1), at(4, 5), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,8 +65,8 @@ func TestUnexecuted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			if got := profile.Unexecuted(tt.file, tt.line); got != tt.want {
-				t.Errorf("Unexecuted(%q, %d) = %v, want %v", tt.file, tt.line, got, tt.want)
+			if got := profile.Unexecuted(tt.file, tt.start, tt.end); got != tt.want {
+				t.Errorf("Unexecuted(%q, %v, %v) = %v, want %v", tt.file, tt.start, tt.end, got, tt.want)
 			}
 		})
 	}
@@ -110,6 +117,13 @@ func Sign(n int) int {
 func Never() int {
 	return 2
 }
+
+func Size(n int) string {
+	switch {
+	case n > 10: return "big"
+	}
+	return "small"
+}
 `
 
 const halfTestedTest = `package p
@@ -119,6 +133,9 @@ import "testing"
 func TestSign(t *testing.T) {
 	if Sign(-1) != -1 {
 		t.Fatal("Sign(-1)")
+	}
+	if Size(10) != "small" {
+		t.Fatal("Size(10)")
 	}
 }
 `
@@ -143,22 +160,23 @@ func TestUnexecutedMatchesGoTestProfile(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		line int
-		want bool
+		name       string
+		start, end coverage.Pos
+		want       bool
 	}{
-		{"package-level initialiser", 3, false},
-		{"one-line function called by initialiser", 5, false},
-		{"function signature", 7, false},
-		{"executed condition", 8, false},
-		{"uncovered branch", 9, true},
-		{"closing brace of uncovered branch", 10, false},
-		{"covered branch", 11, false},
-		{"never-called function body", 15, true},
+		{"call in a package-level initialiser", at(3, 9), at(3, 12), false},
+		{"result of a one-line function the initialiser calls", at(5, 23), at(5, 24), false},
+		{"operator of an executed condition", at(8, 7), at(8, 8), false},
+		{"result in a branch never taken", at(9, 10), at(9, 11), true},
+		{"the whole if statement around that branch", at(8, 2), at(10, 3), false},
+		{"result after the branch", at(11, 9), at(11, 10), false},
+		{"result of a function never called", at(15, 9), at(15, 10), true},
+		{"case expression evaluated although its body never ran", at(20, 9), at(20, 10), false},
+		{"result in that case body", at(20, 22), at(20, 27), true},
 	}
 	for _, tt := range tests {
-		if got := profile.Unexecuted("p/p.go", tt.line); got != tt.want {
-			t.Errorf("%s: Unexecuted(p/p.go, %d) = %v, want %v", tt.name, tt.line, got, tt.want)
+		if got := profile.Unexecuted("p/p.go", tt.start, tt.end); got != tt.want {
+			t.Errorf("%s: Unexecuted(p/p.go, %v, %v) = %v, want %v", tt.name, tt.start, tt.end, got, tt.want)
 		}
 	}
 }

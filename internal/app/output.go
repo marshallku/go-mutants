@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/marshallku/go-mutants/internal/htmlreport"
 	"github.com/marshallku/go-mutants/internal/mutant"
@@ -36,6 +37,10 @@ func writeStdout(inv invocation, opts options, run report.Run) error {
 		if r.Status == mutant.StatusError {
 			fmt.Fprintf(inv.stderr, "go-mutants: %s: %s\n", r.Mutant.ID, r.Detail)
 		}
+	}
+	fmt.Fprintf(inv.stderr, "go-mutants: pre-filter discarded %d candidates\n", run.Discarded)
+	if len(run.FilterDisabled) > 0 {
+		fmt.Fprintf(inv.stderr, "go-mutants: pre-filter disabled for: %s\n", strings.Join(run.FilterDisabled, ", "))
 	}
 	return report.WriteJSON(inv.stdout, run)
 }

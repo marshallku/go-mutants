@@ -80,7 +80,9 @@ type selection struct {
 	// skipped holds the results of the viable mutants the configuration suppresses; they are not run.
 	skipped []mutant.Result
 	// sources holds the original content of every loaded target file by absolute path.
-	sources   map[string][]byte
+	sources map[string][]byte
+	// cover shares sources and knows the own edits of every rule-based candidate.
+	cover     probe
 	discarded int
 	disabled  []string
 	// generated maps every mutated file, by module-relative path, to the IDs of all its rule-based mutants before
@@ -92,6 +94,7 @@ type selection struct {
 // and passes both through the pre-filter of their package.
 func selectMutants(module *source.Module, c criteria, patches []mutant.Mutant) (selection, error) {
 	sel := selection{root: module.Root, sources: map[string][]byte{}, generated: map[string][]string{}}
+	sel.cover = probe{module: module.Path, sources: sel.sources, changes: map[string][]mutant.Edit{}}
 	for _, pkg := range module.Packages {
 		candidates := sel.generate(pkg, c)
 		for _, p := range patches {
@@ -118,6 +121,7 @@ func (sel *selection) generate(pkg *source.Package, c criteria) []mutant.Mutant 
 			sel.generated[file.Rel] = append(sel.generated[file.Rel], m.ID)
 			if c.admits(m) {
 				candidates = append(candidates, m)
+				sel.cover.changes[m.ID] = m.Edits
 			}
 		}
 	}

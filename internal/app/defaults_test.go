@@ -11,6 +11,7 @@ import (
 
 func TestConfigDefaults(t *testing.T) {
 	// TestWaitUrgent only waits; the 2 s pause it hits when urgent turns false outlasts the configured timeout.
+	// Its one priority is urgent, so the return for the others never runs.
 	const config = "mutators = \"return-flip\"\ntimeout = \"500ms\"\n"
 	tests := []struct {
 		name string
@@ -22,7 +23,7 @@ func TestConfigDefaults(t *testing.T) {
 			args: []string{"all"},
 			want: map[string]verdict{
 				"pacer.go:urgent:RETURN_BOOL_FLIP:1": timedOut,
-				"pacer.go:urgent:RETURN_BOOL_FLIP:2": lived,
+				"pacer.go:urgent:RETURN_BOOL_FLIP:2": uncovered,
 			},
 		},
 		{
@@ -30,7 +31,7 @@ func TestConfigDefaults(t *testing.T) {
 			args: []string{"all", "--timeout", "20s", "--mutators", "return-flip,cond-negate"},
 			want: map[string]verdict{
 				"pacer.go:urgent:RETURN_BOOL_FLIP:1": lived,
-				"pacer.go:urgent:RETURN_BOOL_FLIP:2": lived,
+				"pacer.go:urgent:RETURN_BOOL_FLIP:2": uncovered,
 				"pacer.go:urgent:COND_NEGATE:1":      lived,
 			},
 		},

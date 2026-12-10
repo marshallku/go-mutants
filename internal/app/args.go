@@ -10,6 +10,7 @@ import (
 
 	"github.com/marshallku/go-mutants/internal/config"
 	"github.com/marshallku/go-mutants/internal/mutator"
+	"github.com/marshallku/go-mutants/internal/runner"
 )
 
 const (
@@ -18,9 +19,10 @@ const (
 	cmdRun  = "run"
 	cmdShow = "show"
 
-	flagMutators = "mutators"
-	flagJobs     = "j"
-	flagTimeout  = "timeout"
+	flagMutators    = "mutators"
+	flagJobs        = "j"
+	flagTimeout     = "timeout"
+	flagMemoryLimit = "memory-limit"
 
 	defaultPattern  = "./..."
 	defaultBase     = "HEAD"
@@ -28,7 +30,7 @@ const (
 
 	usage = `usage: go-mutants diff [--base <ref> | --staged] [flags] [pkg-pattern...]
        go-mutants all [flags] [pkg-pattern...]
-       go-mutants run --id <mutant-id> [--patch <file.jsonl>] [--timeout <dur>] [--json]
+       go-mutants run --id <mutant-id> [--patch <file.jsonl>] [flags]
        go-mutants show --id <mutant-id> [--patch <file.jsonl>]
 `
 )
@@ -37,20 +39,22 @@ const (
 var errUsage = errors.New("usage error")
 
 type options struct {
-	command    string
-	base       string
-	staged     bool
-	mutators   string
-	workers    int
-	timeout    time.Duration
-	json       bool
-	patch      string
-	list       bool
-	reportHTML string
-	reportJSON string
-	noProgress bool
-	id         string
-	patterns   []string
+	command     string
+	base        string
+	staged      bool
+	mutators    string
+	workers     int
+	timeout     time.Duration
+	memoryLimit config.Size
+	noCoverage  bool
+	json        bool
+	patch       string
+	list        bool
+	reportHTML  string
+	reportJSON  string
+	noProgress  bool
+	id          string
+	patterns    []string
 	// set holds the names of the flags given on the command line, which win over the configuration.
 	set map[string]bool
 }
@@ -111,9 +115,18 @@ func (o *options) register(fs *flag.FlagSet) {
 	}
 	if o.command != cmdShow {
 		fs.DurationVar(&o.timeout, flagTimeout, 0, "test timeout per mutant (default: derived from the baseline)")
+		fs.Func(flagMemoryLimit, "address space `size` a mutant's test binary may use, 0 for none (default 4GiB)",
+			o.setMemoryLimit)
+		fs.BoolVar(&o.noCoverage, "no-coverage", false, "run every mutant, also where no test executes the mutated code")
 		fs.BoolVar(&o.json, "json", false, "print one JSON object per mutant")
 	}
 	fs.StringVar(&o.patch, "patch", "", "also read mutants from the JSON lines `file` of {file, diff, why}")
+}
+
+func (o *options) setMemoryLimit(value string) error {
+	size, err := config.ParseSize(value)
+	o.memoryLimit = size
+	return err
 }
 
 func (o options) validate() error {
@@ -149,7 +162,23 @@ func (o options) withConfig(cfg config.Config) (options, error) {
 	if cfg.Timeout > 0 && !o.set[flagTimeout] {
 		o.timeout = cfg.Timeout
 	}
+	if !o.set[flagMemoryLimit] {
+		o.memoryLimit = cfg.MemoryLimit
+	}
 	return o, nil
+}
+
+// runnerConfig returns how the mutants of the module at root are run; run and show have no -j and use one worker.
+func (o options) runnerConfig(root string) runner.Config {
+	return runner.Config{Root: root, Workers: o.workers, Timeout: o.timeout, MemoryLimit: int64(o.memoryLimit)}
+}
+
+// coverage returns the probe for the baseline's cover profile, or nil when the options turn the check off.
+func (o options) coverage(p probe) *probe {
+	if o.noCoverage {
+		return nil
+	}
+	return &p
 }
 
 func usageError(stderr io.Writer, fs *flag.FlagSet, err error) error {

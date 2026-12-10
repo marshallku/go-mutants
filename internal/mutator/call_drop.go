@@ -56,6 +56,23 @@ func neverDropped(callee types.Object) bool {
 	return false
 }
 
+// onlyOutput reports an if statement whose condition decides nothing but whether something is printed or
+// logged: it has no else, its body holds only output calls, and evaluating the condition changes nothing, so a
+// mutant that skips or adds an operand leaves the program state alone. The init statement runs either way.
+func (p *pass) onlyOutput(stmt *ast.IfStmt) bool {
+	if stmt.Else != nil || len(stmt.Body.List) == 0 || !p.pure(stmt.Cond) {
+		return false
+	}
+	return !slices.ContainsFunc(stmt.Body.List, func(s ast.Stmt) bool {
+		expr, ok := s.(*ast.ExprStmt)
+		if !ok {
+			return true
+		}
+		call, ok := ast.Unparen(expr.X).(*ast.CallExpr)
+		return !ok || p.outputHint(typeutil.Callee(p.info, call), call) == ""
+	})
+}
+
 // outputHint marks calls that only print or log. callee is nil when the call has no named target.
 func (p *pass) outputHint(callee types.Object, call *ast.CallExpr) mutant.Hint {
 	if callee == nil {

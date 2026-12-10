@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,14 +20,24 @@ import (
 
 const (
 	timeoutFactor    = 3
-	timeoutAllowance = 10 * time.Second
+	timeoutAllowance = 5 * time.Second
 	// buildAllowance is added to the test timeout to bound the whole go process, whose build -timeout does not cover.
 	buildAllowance = 2 * time.Minute
 
 	tempPattern = "go-mutants-"
 	overlayName = "overlay.json"
 	rootPattern = "."
+
+	detailNoTests    = "the package has no test files"
+	detailUnexecuted = "no test of the package executes the mutated code"
 )
+
+// outOfMemory matches the fatal errors of a Go runtime that the operating system refused memory.
+var outOfMemory = regexp.MustCompile(
+	`(?m)^fatal error: .*(out of memory|cannot allocate memory|cannot map pages|failed to reserve page summary memory)`)
+
+// killedBySignal matches go test's report of a test binary that a signal ended before it could print anything.
+var killedBySignal = regexp.MustCompile(`(?m)^signal: `)
 
 type Config struct {
 	// Root is the module root; go test runs there.
@@ -35,14 +46,20 @@ type Config struct {
 	Workers int
 	// Timeout is the -timeout of every test binary. Zero derives it per package from the baseline.
 	Timeout time.Duration
+	// MemoryLimit caps the address space of every mutant's test binary, in bytes. Zero, or a platform without
+	// such a limit, leaves it uncapped.
+	MemoryLimit int64
 	// Baseline holds the outcome of RunBaseline for every package a mutant belongs to.
 	Baseline map[string]Baseline
+	// Unexecuted, when set, reports a mutant whose change no baseline test executed; it is not run.
+	Unexecuted func(mutant.Mutant) bool
 	// Done, when set, is called once after each mutant's verdict; calls never overlap.
 	Done func()
 }
 
 // Run tests every mutant against the tests of its own package and returns the results in the order of mutants.
-// A mutant of a package without tests is NOT_COVERED without running anything.
+// A mutant of a package without tests, or one that cfg.Unexecuted reports, is NOT_COVERED without running
+// anything.
 func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Result {
 	results := make([]mutant.Result, len(mutants))
 	jobs := make(chan int)
@@ -69,8 +86,9 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 }
 
 type verdict struct {
-	status mutant.Status
-	detail string
+	status   mutant.Status
+	detail   string
+	killedBy []string
 }
 
 func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
@@ -79,7 +97,10 @@ func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 		return mutant.Result{Mutant: m, Status: mutant.StatusError, Detail: "no baseline for package " + m.Pkg}
 	}
 	if !base.HasTests {
-		return mutant.Result{Mutant: m, Status: mutant.StatusNotCovered}
+		return mutant.Result{Mutant: m, Status: mutant.StatusNotCovered, Detail: detailNoTests}
+	}
+	if c.Unexecuted != nil && c.Unexecuted(m) {
+		return mutant.Result{Mutant: m, Status: mutant.StatusNotCovered, Detail: detailUnexecuted}
 	}
 	start := time.Now()
 	v, err := c.execute(ctx, m, c.timeoutFor(base))
@@ -87,11 +108,12 @@ func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 		v = verdict{status: mutant.StatusError, detail: err.Error()}
 	}
 	return mutant.Result{
-		Mutant:  m,
-		Status:  v.status,
-		Tests:   []string{packagePattern(m.File)},
-		Elapsed: time.Since(start),
-		Detail:  v.detail,
+		Mutant:   m,
+		Status:   v.status,
+		Tests:    []string{packagePattern(m.File)},
+		KilledBy: v.killedBy,
+		Elapsed:  time.Since(start),
+		Detail:   v.detail,
 	}
 }
 
@@ -100,6 +122,10 @@ func (c Config) timeoutFor(base Baseline) time.Duration {
 		return c.Timeout
 	}
 	return base.Elapsed*timeoutFactor + timeoutAllowance
+}
+
+func (c Config) limited() bool {
+	return c.MemoryLimit > 0 && limitSupported
 }
 
 func (c Config) execute(ctx context.Context, m mutant.Mutant, timeout time.Duration) (v verdict, err error) {
@@ -115,12 +141,16 @@ func (c Config) execute(ctx context.Context, m mutant.Mutant, timeout time.Durat
 		return verdict{}, err
 	}
 	// Without -vet=off a mutant that only vet objects to fails the build and reads as NOT_VIABLE.
-	out := goTest(ctx, invocation{
-		root:     c.Root,
-		args:     []string{"-failfast", "-vet=off", "-timeout", timeout.String(), "-overlay", overlay, m.Pkg},
-		deadline: timeout + buildAllowance,
-	})
-	return classify(out, m.Pkg), nil
+	args := []string{"-failfast", "-vet=off", "-timeout", timeout.String(), "-overlay", overlay}
+	if c.limited() {
+		wrapper, err := limitWrapper(c.MemoryLimit)
+		if err != nil {
+			return verdict{}, err
+		}
+		args = append(args, "-exec", wrapper)
+	}
+	out := goTest(ctx, invocation{root: c.Root, args: append(args, m.Pkg), deadline: timeout + buildAllowance})
+	return c.classify(out, m.Pkg), nil
 }
 
 func writeOverlay(dir string, m mutant.Mutant) (string, error) {
@@ -144,7 +174,7 @@ func writeOverlay(dir string, m mutant.Mutant) (string, error) {
 	return overlay, os.WriteFile(overlay, data, 0o644)
 }
 
-func classify(out outcome, pkg string) verdict {
+func (c Config) classify(out outcome, pkg string) verdict {
 	if out.err != nil {
 		return verdict{status: mutant.StatusError, detail: out.err.Error()}
 	}
@@ -172,11 +202,33 @@ func classify(out outcome, pkg string) verdict {
 		return verdict{status: mutant.StatusLived}
 	case end.FailedBuild != "":
 		return verdict{status: mutant.StatusNotViable}
-	case strings.Contains(output(out.events, pkg), timeoutPanic):
-		return verdict{status: mutant.StatusTimedOut}
-	default:
-		return verdict{status: mutant.StatusKilled}
 	}
+	return c.failure(out.events, pkg)
+}
+
+// failure classifies a test binary that was built and then failed.
+func (c Config) failure(events []event, pkg string) verdict {
+	text := output(events, pkg)
+	if strings.Contains(text, timeoutPanic) {
+		return verdict{status: mutant.StatusTimedOut}
+	}
+	killed := verdict{status: mutant.StatusKilled, killedBy: failedTests(events, pkg)}
+	if !c.limited() {
+		return killed
+	}
+	if reason, ok := limitFailureIn(text); ok {
+		return verdict{status: mutant.StatusError, detail: reason}
+	}
+	starved := outOfMemory.MatchString(text)
+	// A binary that cannot even reach its first test under the limit says nothing about the mutant.
+	if !ranTest(events, pkg) && (starved || killedBySignal.MatchString(text)) {
+		return verdict{status: mutant.StatusError, detail: fmt.Sprintf(
+			"the test binary died before any test started: the memory limit of %d bytes is too low for it", c.MemoryLimit)}
+	}
+	if starved {
+		killed.detail = fmt.Sprintf("the test binary ran out of memory under the memory limit of %d bytes", c.MemoryLimit)
+	}
+	return killed
 }
 
 func packagePattern(file string) string {

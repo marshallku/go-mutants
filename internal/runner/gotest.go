@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +18,7 @@ const waitDelay = 5 * time.Second
 
 const (
 	actionStart = "start"
+	actionRun   = "run"
 	actionPass  = "pass"
 	actionFail  = "fail"
 	actionSkip  = "skip"
@@ -117,12 +119,28 @@ func packageEnd(events []event, pkg string) (event, bool) {
 }
 
 func started(events []event, pkg string) bool {
+	return slices.ContainsFunc(events, func(e event) bool {
+		return e.Package == pkg && e.Action == actionStart
+	})
+}
+
+func ranTest(events []event, pkg string) bool {
+	return slices.ContainsFunc(events, func(e event) bool {
+		return e.Package == pkg && e.Action == actionRun
+	})
+}
+
+// failedTests returns the sorted names of the package's tests that failed, subtests included. The order of the
+// events themselves changes from run to run when tests are parallel.
+func failedTests(events []event, pkg string) []string {
+	var names []string
 	for _, e := range events {
-		if e.Package == pkg && e.Action == actionStart {
-			return true
+		if e.Package == pkg && e.Action == actionFail && e.Test != "" {
+			names = append(names, e.Test)
 		}
 	}
-	return false
+	slices.Sort(names)
+	return names
 }
 
 func output(events []event, pkg string) string {

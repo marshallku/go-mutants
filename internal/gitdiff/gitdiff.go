@@ -3,6 +3,7 @@ package gitdiff
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -50,6 +51,9 @@ func load(dir, against string) (*Diff, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCommit(dir); err != nil {
+		return nil, err
+	}
 	// The explicit flags pin the output format against user configuration (diff.noprefix,
 	// diff.mnemonicPrefix, diff.external, color.ui, core.quotepath).
 	out, err := git(dir, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
@@ -64,6 +68,18 @@ func load(dir, against string) (*Diff, error) {
 	return &Diff{Lines: lines, Prefix: strings.TrimSuffix(string(prefix), "\n")}, nil
 }
 
+// requireCommit fails in a repository without any commit. There git rejects every ref, and it diffs the index
+// against the empty tree, which would make every staged line a changed line.
+func requireCommit(dir string) error {
+	_, err := git(dir, "rev-parse", "--verify", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == unresolvedRef {
+		return errors.New("the git repository has no commit yet, so there is nothing to diff against: " +
+			"commit first, or mutate every line with the all subcommand")
+	}
+	return err
+}
+
 func git(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -75,6 +91,9 @@ func git(dir string, args ...string) ([]byte, error) {
 	}
 	return out, nil
 }
+
+// unresolvedRef is the exit status of `git rev-parse --verify --quiet` for a ref that names nothing.
+const unresolvedRef = 1
 
 const (
 	newPathPrefix   = "+++ "

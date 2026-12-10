@@ -309,6 +309,217 @@ type U[K comparable, V any] struct{}
 func (u *U[K, V]) Go() { notify() }
 `
 
+const zeroConstantSrc = `package fz
+
+const (
+	none    = 0
+	empty   = ""
+	off     = false
+	initial = 1
+)
+
+type conf struct {
+	Retries int
+	Label   string
+	Debug   bool
+	Ratio   float64
+	Any     any
+}
+
+func defaults() conf {
+	return conf{
+		Retries: none,
+		Label:   empty,
+		Debug:   off,
+		Ratio:   0.0,
+		Any:     none,
+	}
+}
+
+func tuned() conf {
+	return conf{
+		Retries: initial,
+		Label:   empty + "x",
+		Debug:   !off,
+		Ratio:   1 - 1,
+		Any:     nil,
+	}
+}
+`
+
+const cancelFuncSrc = `package dc
+
+import (
+	"context"
+	"time"
+)
+
+type release func()
+
+func fetch(ctx context.Context, unlock func(), free release) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var stop context.CancelFunc = cancel
+	defer stop()
+	defer unlock()
+	defer free()
+	return ctx.Err()
+}
+
+func watch(ctx context.Context, done chan<- error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		done <- ctx.Err()
+	}()
+}
+`
+
+const clampSrc = `package cl
+
+type window struct {
+	lo, hi int
+	seen   map[string]int
+}
+
+func clamp(n, limit int, ratio, top float64, name, floor string, w *window) (int, float64, string) {
+	if n > limit {
+		n = limit
+	}
+	if limit < n {
+		n = limit
+	}
+	if (w.lo >= w.hi) {
+		w.hi = w.lo
+	}
+	if name <= floor {
+		name = floor
+	}
+	if ratio > top {
+		ratio = top
+	}
+	if n > limit {
+		n = limit
+		w.lo++
+	}
+	if n < limit {
+		n = limit
+	} else {
+		n--
+	}
+	if n > limit {
+		n = limit + 1
+	}
+	if n > limit {
+		w.hi = limit
+	}
+	if n > limit {
+		n += limit
+	}
+	if w.seen[name] < n {
+		w.seen[name] = n
+	}
+	if n > next() {
+		n = next()
+	}
+	if n > 0 && n > limit {
+		n = limit
+	}
+	return n, ratio, name
+}
+
+func next() int { return 1 }
+`
+
+const typeExprSrc = `package ty
+
+type number interface {
+	~int | ~int64 | ~float64
+}
+
+type text interface{ ~string }
+
+type ordered interface {
+	~int | ~string
+}
+
+func sum[N number](a, b N) N {
+	return a + b
+}
+
+func join[S text](a, b S) S {
+	return a + b
+}
+
+func merge[T ordered](a, b T) T {
+	a += b
+	return a + b
+}
+
+func mask[N ~int | ~uint](a, b N) N {
+	return a | b
+}
+`
+
+const outputGuardSrc = `package og
+
+import (
+	"fmt"
+	"log"
+)
+
+func report(n, max int, err error, verbose bool) int {
+	if err != nil {
+		log.Printf("failed: %v", err)
+	}
+	if n > max && verbose {
+		fmt.Println("over")
+		log.Print(n)
+	}
+	if n > max {
+		fmt.Println("over")
+		n = max
+	}
+	if n == 0 {
+		fmt.Println("empty")
+	} else {
+		n--
+	}
+	if err != nil {
+		return -1
+	}
+	for i := 0; i < n; i++ {
+		fmt.Println(i)
+	}
+	if verbose {
+		if n >= max {
+			println(n)
+		}
+	}
+	return n
+}
+
+func audit(names []string, limit int64, verbose bool) {
+	if attempts() > 0 {
+		fmt.Println("retrying")
+	}
+	if verbose && attempts() > 0 {
+		fmt.Println("attempted")
+	}
+	if err := flush(); err != nil {
+		log.Print(err)
+	}
+	if len(names) > int(limit) {
+		fmt.Println("too many")
+	}
+}
+
+func attempts() int { return 1 }
+
+func flush() error { return nil }
+`
+
 func TestGenerate(t *testing.T) {
 	const (
 		nestedLine = "\treturn []*opts{{Name: \"p\", Next: &opts{Count: 2}, Count: 3}}"
@@ -683,6 +894,127 @@ func TestGenerate(t *testing.T) {
 					"\tm := make(map[int]int, n*2)",
 					"\tm := make(map[int]int, n/2)")},
 				{ID: "mc/p.go:grow:ARITH:6", Line: 9, Diff: replaced(9, "\treturn a[:n/2], b, m", "\treturn a[:n*2], b, m")},
+			},
+		},
+		{
+			dir:   "fz",
+			kinds: []mutant.Kind{"FIELD_DROP"},
+			src:   zeroConstantSrc,
+			want: []generated{
+				{ID: "fz/p.go:defaults:FIELD_DROP:5", Line: 24, Diff: deleted(24, "\t\tAny:     none,")},
+				{ID: "fz/p.go:tuned:FIELD_DROP:1", Line: 30, Diff: deleted(30, "\t\tRetries: initial,")},
+				{ID: "fz/p.go:tuned:FIELD_DROP:2", Line: 31, Diff: deleted(31, "\t\tLabel:   empty + \"x\",")},
+				{ID: "fz/p.go:tuned:FIELD_DROP:3", Line: 32, Diff: deleted(32, "\t\tDebug:   !off,")},
+			},
+		},
+		{
+			dir:   "dc",
+			kinds: []mutant.Kind{"DEFER_DROP"},
+			src:   cancelFuncSrc,
+			want: []generated{
+				{ID: "dc/p.go:fetch:DEFER_DROP:3", Line: 15, Diff: deleted(15, "\tdefer unlock()")},
+				{ID: "dc/p.go:fetch:DEFER_DROP:4", Line: 16, Diff: deleted(16, "\tdefer free()")},
+				{ID: "dc/p.go:watch:DEFER_DROP:1", Line: 22, Diff: deleted(22, "\tdefer cancel()")},
+			},
+		},
+		{
+			dir:   "cl",
+			kinds: []mutant.Kind{"COND_BOUNDARY"},
+			src:   clampSrc,
+			want: []generated{
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:5", Line: 21, Diff: replaced(21, "\tif ratio > top {", "\tif ratio >= top {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:6", Line: 24, Diff: replaced(24, "\tif n > limit {", "\tif n >= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:7", Line: 28, Diff: replaced(28, "\tif n < limit {", "\tif n <= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:8", Line: 33, Diff: replaced(33, "\tif n > limit {", "\tif n >= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:9", Line: 36, Diff: replaced(36, "\tif n > limit {", "\tif n >= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:10", Line: 39, Diff: replaced(39, "\tif n > limit {", "\tif n >= limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:11", Line: 42, Diff: replaced(42,
+					"\tif w.seen[name] < n {",
+					"\tif w.seen[name] <= n {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:12", Line: 45, Diff: replaced(45, "\tif n > next() {", "\tif n >= next() {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:13", Line: 48, Diff: replaced(48,
+					"\tif n > 0 && n > limit {",
+					"\tif n >= 0 && n > limit {")},
+				{ID: "cl/p.go:clamp:COND_BOUNDARY:14", Line: 48, Diff: replaced(48,
+					"\tif n > 0 && n > limit {",
+					"\tif n > 0 && n >= limit {")},
+			},
+		},
+		{
+			dir:   "ty",
+			kinds: []mutant.Kind{"ARITH", "BITWISE"},
+			src:   typeExprSrc,
+			want: []generated{
+				{ID: "ty/p.go:sum:ARITH:1", Line: 14, Diff: replaced(14, "\treturn a + b", "\treturn a - b")},
+				{ID: "ty/p.go:mask:BITWISE:1", Line: 27, Diff: replaced(27, "\treturn a | b", "\treturn a & b")},
+			},
+		},
+		{
+			dir:   "og",
+			kinds: []mutant.Kind{"ERROR_BRANCH_SKIP", "COND_BOUNDARY", "COND_NEGATE", "LOGICAL"},
+			src:   outputGuardSrc,
+			want: []generated{
+				{ID: "og/p.go:report:ERROR_BRANCH_SKIP:1", Line: 9, Hint: "output", Diff: replaced(9,
+					"\tif err != nil {",
+					"\tif err != nil && false {")},
+				{ID: "og/p.go:report:COND_NEGATE:1", Line: 9, Hint: "output", Diff: replaced(9,
+					"\tif err != nil {",
+					"\tif err == nil {")},
+				{ID: "og/p.go:report:COND_BOUNDARY:1", Line: 12, Hint: "output", Diff: replaced(12,
+					"\tif n > max && verbose {",
+					"\tif n >= max && verbose {")},
+				{ID: "og/p.go:report:COND_NEGATE:2", Line: 12, Hint: "output", Diff: replaced(12,
+					"\tif n > max && verbose {",
+					"\tif n <= max && verbose {")},
+				{ID: "og/p.go:report:LOGICAL:1", Line: 12, Hint: "output", Diff: replaced(12,
+					"\tif n > max && verbose {",
+					"\tif n > max || verbose {")},
+				{ID: "og/p.go:report:COND_BOUNDARY:2", Line: 16, Diff: replaced(16, "\tif n > max {", "\tif n >= max {")},
+				{ID: "og/p.go:report:COND_NEGATE:3", Line: 16, Diff: replaced(16, "\tif n > max {", "\tif n <= max {")},
+				{ID: "og/p.go:report:COND_NEGATE:4", Line: 20, Diff: replaced(20, "\tif n == 0 {", "\tif n != 0 {")},
+				{ID: "og/p.go:report:ERROR_BRANCH_SKIP:2", Line: 25, Diff: replaced(25,
+					"\tif err != nil {",
+					"\tif err != nil && false {")},
+				{ID: "og/p.go:report:COND_NEGATE:5", Line: 25, Diff: replaced(25, "\tif err != nil {", "\tif err == nil {")},
+				{ID: "og/p.go:report:COND_BOUNDARY:3", Line: 28, Diff: replaced(28,
+					"\tfor i := 0; i < n; i++ {",
+					"\tfor i := 0; i <= n; i++ {")},
+				{ID: "og/p.go:report:COND_NEGATE:6", Line: 28, Diff: replaced(28,
+					"\tfor i := 0; i < n; i++ {",
+					"\tfor i := 0; i >= n; i++ {")},
+				{ID: "og/p.go:report:COND_BOUNDARY:4", Line: 32, Hint: "output", Diff: replaced(32,
+					"\t\tif n >= max {",
+					"\t\tif n > max {")},
+				{ID: "og/p.go:report:COND_NEGATE:7", Line: 32, Hint: "output", Diff: replaced(32,
+					"\t\tif n >= max {",
+					"\t\tif n < max {")},
+				{ID: "og/p.go:audit:COND_BOUNDARY:1", Line: 40, Diff: replaced(40,
+					"\tif attempts() > 0 {",
+					"\tif attempts() >= 0 {")},
+				{ID: "og/p.go:audit:COND_NEGATE:1", Line: 40, Diff: replaced(40,
+					"\tif attempts() > 0 {",
+					"\tif attempts() <= 0 {")},
+				{ID: "og/p.go:audit:LOGICAL:1", Line: 43, Diff: replaced(43,
+					"\tif verbose && attempts() > 0 {",
+					"\tif verbose || attempts() > 0 {")},
+				{ID: "og/p.go:audit:COND_BOUNDARY:2", Line: 43, Diff: replaced(43,
+					"\tif verbose && attempts() > 0 {",
+					"\tif verbose && attempts() >= 0 {")},
+				{ID: "og/p.go:audit:COND_NEGATE:2", Line: 43, Diff: replaced(43,
+					"\tif verbose && attempts() > 0 {",
+					"\tif verbose && attempts() <= 0 {")},
+				{ID: "og/p.go:audit:ERROR_BRANCH_SKIP:1", Line: 46, Hint: "output", Diff: replaced(46,
+					"\tif err := flush(); err != nil {",
+					"\tif err := flush(); err != nil && false {")},
+				{ID: "og/p.go:audit:COND_NEGATE:3", Line: 46, Hint: "output", Diff: replaced(46,
+					"\tif err := flush(); err != nil {",
+					"\tif err := flush(); err == nil {")},
+				{ID: "og/p.go:audit:COND_BOUNDARY:3", Line: 49, Hint: "output", Diff: replaced(49,
+					"\tif len(names) > int(limit) {",
+					"\tif len(names) >= int(limit) {")},
+				{ID: "og/p.go:audit:COND_NEGATE:4", Line: 49, Hint: "output", Diff: replaced(49,
+					"\tif len(names) > int(limit) {",
+					"\tif len(names) <= int(limit) {")},
 			},
 		},
 	}

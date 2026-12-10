@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	kindCondBoundary mutant.Kind = "COND_BOUNDARY"
+
 	kindNegation mutant.Kind = "NEGATION"
 	kindLoopCtrl mutant.Kind = "LOOP_CTRL"
 	kindAssignOp mutant.Kind = "ASSIGN_OP"
@@ -20,17 +22,20 @@ const makeArgsWithCapacity = 3
 
 // swapKind is a token kind that only trades one operator for another.
 type swapKind struct {
-	kind  mutant.Kind
-	name  string
-	swaps map[token.Token]token.Token
+	kind mutant.Kind
+	name string
+	// decides marks the kinds whose operators make up conditions; in an if condition that only guards output
+	// their mutants take the output hint.
+	decides bool
+	swaps   map[token.Token]token.Token
 }
 
 var swapKinds = []swapKind{
-	{kind: "COND_BOUNDARY", name: "cond-boundary", swaps: map[token.Token]token.Token{
+	{kind: kindCondBoundary, name: "cond-boundary", decides: true, swaps: map[token.Token]token.Token{
 		token.LSS: token.LEQ, token.LEQ: token.LSS,
 		token.GTR: token.GEQ, token.GEQ: token.GTR,
 	}},
-	{kind: "COND_NEGATE", name: "cond-negate", swaps: map[token.Token]token.Token{
+	{kind: "COND_NEGATE", name: "cond-negate", decides: true, swaps: map[token.Token]token.Token{
 		token.EQL: token.NEQ, token.NEQ: token.EQL,
 		token.LSS: token.GEQ, token.GEQ: token.LSS,
 		token.GTR: token.LEQ, token.LEQ: token.GTR,
@@ -43,7 +48,7 @@ var swapKinds = []swapKind{
 		token.MUL_ASSIGN: token.QUO_ASSIGN, token.QUO_ASSIGN: token.MUL_ASSIGN,
 		token.REM_ASSIGN: token.MUL_ASSIGN,
 	}},
-	{kind: "LOGICAL", name: "logical", swaps: map[token.Token]token.Token{
+	{kind: "LOGICAL", name: "logical", decides: true, swaps: map[token.Token]token.Token{
 		token.LAND: token.LOR, token.LOR: token.LAND,
 	}},
 	{kind: "INCDEC", name: "incdec", swaps: map[token.Token]token.Token{
@@ -77,7 +82,7 @@ func registerToken(kind mutant.Kind, name string, find tokenFinder) {
 		if !ok {
 			return nil
 		}
-		c.equivalent = p.inMakeCapacity(n, stack)
+		c.equivalent = c.equivalent || p.inMakeCapacity(n, stack)
 		return []candidate{c}
 	}})
 }
@@ -123,25 +128,126 @@ func operatorOf(n ast.Node) (operator, bool) {
 	return operator{}, false
 }
 
-func (k swapKind) find(p *pass, n ast.Node, _ []ast.Node) (candidate, bool) {
+func (k swapKind) find(p *pass, n ast.Node, stack []ast.Node) (candidate, bool) {
 	op, ok := operatorOf(n)
 	if !ok {
 		return candidate{}, false
 	}
 	swapped, ok := k.swaps[op.tok]
-	if !ok || p.concatenates(op) {
+	if !ok || p.concatenates(op) || p.joinsTypes(n) {
 		return candidate{}, false
 	}
-	return p.retoken(op.pos, op.tok, swapped.String()), true
+	c := p.retoken(op.pos, op.tok, swapped.String())
+	if k.decides && p.guardsOutput(n, stack) {
+		c.hint = mutant.HintOutput
+	}
+	c.equivalent = k.kind == kindCondBoundary && p.clampsToBound(n, stack)
+	return c, true
 }
 
-// concatenates reports a + or += on strings, the one swapped operator whose replacement never type-checks.
+// concatenates reports a + or += on strings, or on a type parameter that a string type satisfies: the one
+// swapped operator whose replacement never type-checks.
 func (p *pass) concatenates(op operator) bool {
 	if op.tok != token.ADD && op.tok != token.ADD_ASSIGN {
 		return false
 	}
-	basic, ok := p.info.TypeOf(op.operand).Underlying().(*types.Basic)
+	typ := p.info.TypeOf(op.operand)
+	if param, ok := types.Unalias(typ).(*types.TypeParam); ok {
+		return types.Satisfies(types.Typ[types.String], param.Constraint().Underlying().(*types.Interface))
+	}
+	basic, ok := typ.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsString != 0
+}
+
+// joinsTypes reports the | of a constraint union such as ~int | ~string, which is a type, not a computation.
+func (p *pass) joinsTypes(n ast.Node) bool {
+	expr, ok := n.(*ast.BinaryExpr)
+	return ok && p.info.Types[expr].IsType()
+}
+
+// guardsOutput reports whether n lies in the condition of an if statement that only decides whether something
+// is printed or logged.
+func (p *pass) guardsOutput(n ast.Node, stack []ast.Node) bool {
+	for _, ancestor := range slices.Backward(stack) {
+		switch ancestor := ancestor.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.IfStmt:
+			return ancestor.Cond.Pos() <= n.Pos() && n.End() <= ancestor.Cond.End() && p.onlyOutput(ancestor)
+		}
+	}
+	return false
+}
+
+// clampsToBound reports the comparison of `if x < y { x = y }`, with any ordering operator and the operands in
+// either order: the boundary mutant decides differently only where x equals y, and there the assignment changes
+// nothing. That holds for operands that read the same value twice and are no floats, whose zeros compare equal
+// but differ in sign, and for a target that is no map entry, which the assignment could create.
+func (p *pass) clampsToBound(n ast.Node, stack []ast.Node) bool {
+	compared, ok := n.(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	stmt, ok := wholeConditionOf(compared, stack)
+	if !ok || stmt.Else != nil || len(stmt.Body.List) != 1 {
+		return false
+	}
+	assign, ok := stmt.Body.List[0].(*ast.AssignStmt)
+	if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return false
+	}
+	target, value := assign.Lhs[0], assign.Rhs[0]
+	copies := sameExpr(target, compared.X) && sameExpr(value, compared.Y) ||
+		sameExpr(target, compared.Y) && sameExpr(value, compared.X)
+	return copies && p.rereadable(compared.X) && p.rereadable(compared.Y) && !p.indexesMap(target)
+}
+
+// wholeConditionOf returns the if statement whose condition is exactly expr, parentheses aside.
+func wholeConditionOf(expr ast.Expr, stack []ast.Node) (*ast.IfStmt, bool) {
+	for _, ancestor := range slices.Backward(stack) {
+		if _, ok := ancestor.(*ast.ParenExpr); ok {
+			continue
+		}
+		stmt, ok := ancestor.(*ast.IfStmt)
+		return stmt, ok && ast.Unparen(stmt.Cond) == expr
+	}
+	return nil, false
+}
+
+func sameExpr(a, b ast.Expr) bool {
+	return types.ExprString(ast.Unparen(a)) == types.ExprString(ast.Unparen(b))
+}
+
+// rereadable reports an integer or string expression that yields the same value however often it is evaluated
+// and does nothing else.
+func (p *pass) rereadable(expr ast.Expr) bool {
+	basic, ok := p.info.TypeOf(expr).Underlying().(*types.Basic)
+	return ok && basic.Info()&(types.IsInteger|types.IsString) != 0 && p.pure(expr)
+}
+
+// pure reports an expression whose evaluation changes nothing: it calls nothing but conversions, len and cap,
+// and receives from no channel.
+func (p *pass) pure(expr ast.Expr) bool {
+	pure := true
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			pure = pure && (p.info.Types[n.Fun].IsType() || p.isUniverse(n.Fun, "len") || p.isUniverse(n.Fun, "cap"))
+		case *ast.UnaryExpr:
+			pure = pure && n.Op != token.ARROW
+		}
+		return pure
+	})
+	return pure
+}
+
+func (p *pass) indexesMap(expr ast.Expr) bool {
+	index, ok := ast.Unparen(expr).(*ast.IndexExpr)
+	if !ok {
+		return false
+	}
+	_, isMap := p.info.TypeOf(index.X).Underlying().(*types.Map)
+	return isMap
 }
 
 func findNegation(p *pass, n ast.Node, _ []ast.Node) (candidate, bool) {
