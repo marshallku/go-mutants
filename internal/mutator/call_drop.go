@@ -1,0 +1,72 @@
+package mutator
+
+import (
+	"go/ast"
+	"go/types"
+	"strings"
+
+	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/marshallku/go-mutants/internal/mutant"
+)
+
+const kindCallDrop mutant.Kind = "CALL_DROP"
+
+func init() {
+	register(definition{kind: kindCallDrop, name: "call-drop", group: groupAST, find: findCallDrop})
+}
+
+var outputPackages = map[string]bool{"log": true, "log/slog": true}
+
+var outputNamePrefixes = []string{"print", "log"}
+
+func findCallDrop(p *pass, n ast.Node, _ []ast.Node) []candidate {
+	stmt, ok := n.(*ast.ExprStmt)
+	if !ok {
+		return nil
+	}
+	call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	callee := typeutil.Callee(p.info, call)
+	if neverDropped(callee) {
+		return nil
+	}
+	return []candidate{{
+		pos:  stmt.Pos(),
+		edit: p.removal(p.offset(stmt.Pos()), p.offset(stmt.End())),
+		hint: p.outputHint(callee, call),
+	}}
+}
+
+func neverDropped(callee types.Object) bool {
+	switch callee := callee.(type) {
+	case *types.Builtin:
+		return callee.Name() == "panic"
+	case *types.Func:
+		return callee.Signature().Recv() != nil && packagePath(callee) == "sync"
+	}
+	return false
+}
+
+// outputHint marks calls that only print or log. callee is nil when the call has no named target.
+func (p *pass) outputHint(callee types.Object, call *ast.CallExpr) mutant.Hint {
+	if callee == nil {
+		return ""
+	}
+	name := strings.ToLower(callee.Name())
+	for _, prefix := range outputNamePrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return mutant.HintOutput
+		}
+	}
+	fn, ok := callee.(*types.Func)
+	if !ok {
+		return ""
+	}
+	if outputPackages[packagePath(fn)] || p.fprintsToStdStream(fn, call) {
+		return mutant.HintOutput
+	}
+	return ""
+}

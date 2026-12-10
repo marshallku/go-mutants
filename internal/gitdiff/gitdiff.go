@@ -1,0 +1,188 @@
+// Package gitdiff turns git's view of a change into the set of lines that the change added or modified.
+package gitdiff
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Lines maps a path relative to the git root to the new-file line numbers a diff added or modified.
+type Lines map[string]map[int]bool
+
+type Diff struct {
+	Lines Lines
+	// Prefix is the queried directory relative to the git root: "" at the root, otherwise ending in "/".
+	Prefix string
+	// Dirty lists the files in Lines whose working tree content differs from the index, in git's path order.
+	// Their line numbers describe the index and do not match the file on disk. Only Staged fills it.
+	Dirty []string
+}
+
+// Base diffs the working tree of the repository containing dir against ref.
+func Base(dir, ref string) (*Diff, error) {
+	return load(dir, ref)
+}
+
+// Staged diffs the index of the repository containing dir against HEAD.
+func Staged(dir string) (*Diff, error) {
+	diff, err := load(dir, "--cached")
+	if err != nil {
+		return nil, err
+	}
+	unstaged, err := git(dir, "diff", "--name-only", "-z")
+	if err != nil {
+		return nil, err
+	}
+	for name := range strings.SplitSeq(string(unstaged), "\x00") {
+		if _, staged := diff.Lines[name]; staged {
+			diff.Dirty = append(diff.Dirty, name)
+		}
+	}
+	return diff, nil
+}
+
+func load(dir, against string) (*Diff, error) {
+	prefix, err := git(dir, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, err
+	}
+	// The explicit flags pin the output format against user configuration (diff.noprefix,
+	// diff.mnemonicPrefix, diff.external, color.ui, core.quotepath).
+	out, err := git(dir, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+		"-U0", "-M", "--src-prefix=a/", "--dst-prefix=b/", against, "--")
+	if err != nil {
+		return nil, err
+	}
+	lines, err := Parse(out)
+	if err != nil {
+		return nil, err
+	}
+	return &Diff{Lines: lines, Prefix: strings.TrimSuffix(string(prefix), "\n")}, nil
+}
+
+func git(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return out, nil
+}
+
+const (
+	newPathPrefix   = "+++ "
+	hunkPrefix      = "@@ "
+	noNewlinePrefix = `\`
+	deletedPath     = "/dev/null"
+	dstPrefix       = "b/"
+)
+
+var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+
+// Parse reads `git diff -U0` output whose new paths carry the "b/" prefix. Hunks that only delete, deleted
+// files, pure renames and binary files contribute nothing; a renamed file is reported under its new path.
+func Parse(diff []byte) (Lines, error) {
+	lines := Lines{}
+	file := ""
+	// Hunk bodies are skipped by count: a changed line may itself start with "+++ " or "@@ ".
+	body := 0
+	for line := range strings.SplitSeq(string(diff), "\n") {
+		switch {
+		case body > 0:
+			if !strings.HasPrefix(line, noNewlinePrefix) {
+				body--
+			}
+		case strings.HasPrefix(line, newPathPrefix):
+			path, err := newPath(strings.TrimPrefix(line, newPathPrefix))
+			if err != nil {
+				return nil, err
+			}
+			file = path
+		case strings.HasPrefix(line, hunkPrefix):
+			h, err := parseHunk(line)
+			if err != nil {
+				return nil, err
+			}
+			body = h.removed + h.added
+			lines.add(file, h)
+		}
+	}
+	return lines, nil
+}
+
+func (l Lines) add(file string, h hunk) {
+	if h.added == 0 {
+		return
+	}
+	if l[file] == nil {
+		l[file] = map[int]bool{}
+	}
+	for n := h.start; n < h.start+h.added; n++ {
+		l[file][n] = true
+	}
+}
+
+// newPath decodes the path of a "+++ " line: "" for a deleted file, whose hunks add no lines, otherwise the
+// path below the git root.
+func newPath(field string) (string, error) {
+	// git appends a tab to an unquoted path that contains a space.
+	path := strings.TrimSuffix(field, "\t")
+	if strings.HasPrefix(path, `"`) {
+		unquoted, err := strconv.Unquote(path)
+		if err != nil {
+			return "", fmt.Errorf("git diff: quoted path %s: %w", path, err)
+		}
+		path = unquoted
+	}
+	if path == deletedPath {
+		return "", nil
+	}
+	rel, ok := strings.CutPrefix(path, dstPrefix)
+	if !ok {
+		return "", fmt.Errorf("git diff: new path %q lacks the %q prefix", path, dstPrefix)
+	}
+	return rel, nil
+}
+
+type hunk struct {
+	removed, start, added int
+}
+
+func parseHunk(line string) (hunk, error) {
+	m := hunkHeader.FindStringSubmatch(line)
+	if m == nil {
+		return hunk{}, fmt.Errorf("git diff: malformed hunk header %q", line)
+	}
+	removed, err := count(m[1])
+	if err != nil {
+		return hunk{}, err
+	}
+	start, err := strconv.Atoi(m[2])
+	if err != nil {
+		return hunk{}, fmt.Errorf("git diff: hunk header %q: %w", line, err)
+	}
+	added, err := count(m[3])
+	if err != nil {
+		return hunk{}, err
+	}
+	return hunk{removed: removed, start: start, added: added}, nil
+}
+
+// count reads the optional line count of a hunk range, which git omits when it is 1.
+func count(field string) (int, error) {
+	if field == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(field)
+	if err != nil {
+		return 0, fmt.Errorf("git diff: line count %q: %w", field, err)
+	}
+	return n, nil
+}

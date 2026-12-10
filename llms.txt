@@ -1,0 +1,4 @@
+go-mutants is a mutation testing CLI for Go: it applies statement- and field-level (AST) mutants plus token mutants
+to changed lines or whole packages, runs each one through `go test -overlay`, and lists the mutants the tests miss.
+Contributor docs (spec, architecture, roadmap): ~/docs/repo-docs/go-mutants/INDEX.md (symlinked here as docs/, not tracked).
+Wiki note: ~/docs/topics/repos/go-mutants.md

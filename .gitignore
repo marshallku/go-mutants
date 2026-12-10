@@ -1,0 +1,6 @@
+/docs
+/go-mutants
+/bin/
+/dist/
+*.test
+*.out
