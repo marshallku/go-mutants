@@ -176,7 +176,7 @@ func (c criteria) admits(m mutant.Mutant) bool {
 	if m.Hint == mutant.HintOutput && c.cfg.Output == config.OutputSkip {
 		return false
 	}
-	return c.kinds[m.Kind] && c.targets.covers(m.File, m.Line) && c.names(m.ID)
+	return c.kinds[m.Kind] && c.targets.covers(m.File, m.Line)
 }
 
 func (c criteria) names(id string) bool {
@@ -193,6 +193,7 @@ type selection struct {
 	// cover is fed the same files as sources, plus each rule-based candidate's own edits.
 	cover     probe
 	discarded int
+	unmatched int
 	disabled  []string
 	// generated maps every mutated file, by module-relative path, to the IDs of all its rule-based mutants before
 	// any criteria apply.
@@ -206,7 +207,7 @@ func selectMutants(module *source.Module, c criteria, patches []mutant.Mutant) (
 	for _, pkg := range module.Packages {
 		candidates := sel.generate(pkg, c)
 		for _, p := range patches {
-			if p.Pkg == pkg.ImportPath && c.names(p.ID) {
+			if p.Pkg == pkg.ImportPath && sel.named(p, c) {
 				candidates = append(candidates, p)
 			}
 		}
@@ -215,6 +216,20 @@ func selectMutants(module *source.Module, c criteria, patches []mutant.Mutant) (
 		}
 	}
 	return sel, nil
+}
+
+// named reports whether the filter of c matches the ID of m, and counts m as unmatched when it does not.
+func (sel *selection) named(m mutant.Mutant, c criteria) bool {
+	if c.names(m.ID) {
+		return true
+	}
+	sel.unmatched++
+	return false
+}
+
+// filteredOut reports whether the filter left out every candidate there was, and there was at least one.
+func (sel selection) filteredOut() bool {
+	return sel.unmatched > 0 && sel.discarded == 0 && len(sel.mutants) == 0 && len(sel.skipped) == 0
 }
 
 func newSelection(module *source.Module) selection {
@@ -242,7 +257,7 @@ func (sel *selection) generate(pkg *source.Package, c criteria) []mutant.Mutant 
 		sel.generated[file.Rel] = nil
 		for _, m := range mutator.Generate(file) {
 			sel.generated[file.Rel] = append(sel.generated[file.Rel], m.ID)
-			if c.admits(m) {
+			if c.admits(m) && sel.named(m, c) {
 				candidates = append(candidates, m)
 				sel.cover.changes[m.ID] = m.Edits
 			}

@@ -58,7 +58,7 @@ func (inv invocation) golang() source.Go {
 }
 
 func run(ctx context.Context, inv invocation) int {
-	opts, err := parseArgs(inv.args, inv.stderr)
+	opts, err := parseArgs(inv)
 	if errors.Is(err, flag.ErrHelp) {
 		return report.ExitClean
 	}

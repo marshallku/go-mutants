@@ -657,6 +657,7 @@ func TestNothingToMutate(t *testing.T) {
 			args:       []string{"all", "--filter", "Farewell"},
 			wantStderr: "go-mutants: no mutant ID matches --filter \"Farewell\"\n",
 		},
+		{name: "a filter with no mutant to match", args: []string{"all", "--mutators", "none", "--filter", "Farewell"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -724,11 +725,41 @@ func TestUnexecutedOutputMutant(t *testing.T) {
 	}
 }
 
-func TestNoArguments(t *testing.T) {
-	var stdout, stderr strings.Builder
-	if code := Run(nil, &stdout, &stderr); code != report.ExitUnmeasurable || stdout.Len() > 0 ||
-		!strings.Contains(stderr.String(), "subcommand") {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 2 and the missing subcommand on stderr", code, stdout.String(), stderr.String())
+func TestTopLevelUsage(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		// toStdout says which stream takes the usage; the other one stays empty.
+		toStdout bool
+		// reason is what the usage stream must say besides the usage.
+		reason string
+	}{
+		{"no arguments", nil, report.ExitUnmeasurable, false, "missing subcommand"},
+		{"-h", []string{"-h"}, report.ExitClean, true, ""},
+		{"--help", []string{"--help"}, report.ExitClean, true, ""},
+		{"help", []string{"help"}, report.ExitClean, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr strings.Builder
+			code := Run(tt.args, &stdout, &stderr)
+			usage, other := stderr.String(), stdout.String()
+			if tt.toStdout {
+				usage, other = other, usage
+			}
+			var unnamed []string
+			for _, command := range []string{"diff", "all", "run", "show"} {
+				if !strings.Contains(usage, "go-mutants "+command+" ") {
+					unnamed = append(unnamed, command)
+				}
+			}
+			if code != tt.wantCode || other != "" || len(unnamed) > 0 || !strings.Contains(usage, tt.reason) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want %d, the usage of every subcommand and %q on one stream only",
+					code, stdout.String(), stderr.String(), tt.wantCode, tt.reason)
+			}
+		})
 	}
 }
 

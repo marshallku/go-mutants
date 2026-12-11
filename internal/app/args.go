@@ -71,15 +71,20 @@ func (o options) mutates() bool {
 	return o.command == cmdDiff || o.command == cmdAll
 }
 
-// parseArgs reads the subcommand and its flags. On a usage error it writes the reason and the usage to stderr
-// and returns errUsage; for -h it writes the usage and returns flag.ErrHelp.
-func parseArgs(args []string, stderr io.Writer) (options, error) {
+// parseArgs reads the subcommand and its flags from inv.args. On a usage error it writes the reason and the usage
+// to stderr and returns errUsage. It returns flag.ErrHelp after writing the usage: for a top-level -h, --help or
+// help to stdout, for -h after a subcommand to stderr with that subcommand's flags.
+func parseArgs(inv invocation) (options, error) {
+	args, stderr := inv.args, inv.stderr
 	if len(args) == 0 {
 		return options{}, usageError(stderr, nil, errors.New("missing subcommand"))
 	}
 	opts := options{command: args[0], set: map[string]bool{}}
 	switch opts.command {
 	case cmdDiff, cmdAll, cmdRun, cmdShow:
+	case "-h", "--help", "help":
+		writeUsage(inv.stdout, nil)
+		return options{}, flag.ErrHelp
 	default:
 		return options{}, usageError(stderr, nil, fmt.Errorf("unknown subcommand %q", opts.command))
 	}
@@ -236,11 +241,11 @@ func usageError(stderr io.Writer, fs *flag.FlagSet, err error) error {
 	return errUsage
 }
 
-func writeUsage(stderr io.Writer, fs *flag.FlagSet) {
-	fmt.Fprint(stderr, usage)
+func writeUsage(w io.Writer, fs *flag.FlagSet) {
+	fmt.Fprint(w, usage)
 	if fs == nil {
 		return
 	}
-	fs.SetOutput(stderr)
+	fs.SetOutput(w)
 	fs.PrintDefaults()
 }

@@ -37,7 +37,7 @@ func (p plan) execute(ctx context.Context, inv invocation) (int, error) {
 	if run.Results, err = verdicts(ctx, inv, p); err != nil {
 		return 0, err
 	}
-	if len(run.Results) == 0 && p.opts.filter != nil {
+	if p.sel.filteredOut() {
 		fmt.Fprintf(inv.stderr, "go-mutants: no mutant ID matches --filter %q\n", p.opts.filter)
 	}
 	if err := writeReports(inv, p.opts, run); err != nil {
