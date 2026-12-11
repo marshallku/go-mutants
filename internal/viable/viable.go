@@ -74,13 +74,11 @@ func (f *Filter) Check(m mutant.Mutant) (mutant.Mutant, bool, error) {
 	return m, true, nil
 }
 
-// attempt type-checks file with edits applied. It returns ok with no repairs when the package type-checks, ok
-// with the repairs to try when every error points at something repairable, and not ok otherwise.
+// attempt type-checks file with edits applied, which mutant.Sorted returned for it. It returns ok with no repairs
+// when the package type-checks, ok with the repairs to try when every error points at something repairable, and
+// not ok otherwise.
 func (f *Filter) attempt(file *source.File, edits []mutant.Edit) ([]mutant.Edit, bool) {
-	src, err := mutant.Apply(file.Src, edits)
-	if err != nil {
-		return nil, false
-	}
+	src := mutant.Splice(file.Src, edits)
 	fset := f.pkg.Fset
 	parsed, err := parser.ParseFile(fset, file.Abs, src, parser.SkipObjectResolution)
 	tok := fset.File(parsed.FileStart)

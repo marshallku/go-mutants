@@ -65,6 +65,35 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 			killedBy: []string{"./base:TestLabel", "./user:TestSpin", "./user:TestSpin/twice"},
 		},
 		{
+			name: "the timeout panic in the middle of a line that a failing test printed",
+			events: []string{
+				`{"Time":"2026-01-01T00:00:00Z","Action":"start","Package":"` + userPkg + `"}`,
+				`{"Action":"output","Package":"` + userPkg + `","Test":"TestSpin","Output":"it said: "}`,
+				`{"Time":"2026-01-01T00:00:02Z","Action":"output","Package":"` + userPkg +
+					`","Test":"TestSpin","Output":"panic: test timed out after 2s\n"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Elapsed":0.1}`,
+				startBase, passBase,
+			},
+			exit:     1,
+			want:     mutant.StatusKilled,
+			killedBy: []string{"./user:TestSpin"},
+		},
+		{
+			name: "the timeout panic sooner after the start than the timeout",
+			events: []string{
+				`{"Time":"2026-01-01T00:00:00Z","Action":"start","Package":"` + userPkg + `"}`,
+				`{"Time":"2026-01-01T00:00:01Z","Action":"output","Package":"` + userPkg +
+					`","Test":"TestSpin","Output":"panic: test timed out after 2s\n"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin"}`,
+				`{"Action":"fail","Package":"` + userPkg + `","Elapsed":0.1}`,
+				startBase, passBase,
+			},
+			exit:     1,
+			want:     mutant.StatusKilled,
+			killedBy: []string{"./user:TestSpin"},
+		},
+		{
 			name:   "a line that is not an event",
 			events: []string{startUser, "ok  \t" + userPkg, passUser, startBase, passBase},
 			want:   mutant.StatusError,
@@ -89,12 +118,8 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var script strings.Builder
-			for _, e := range tt.events {
-				script.WriteString(printed(e))
-			}
-			fmt.Fprintf(&script, "exit %d\n", tt.exit)
-			fakeGo(t, script.String())
+			// One printf writes every event at once, so a reader that stops the process at one still gets the rest.
+			fakeGo(t, fmt.Sprintf("printf '%%s\\n' '%s'\nexit %d\n", strings.Join(tt.events, "' '"), tt.exit))
 
 			got := runner.Run(t.Context(), runner.Config{
 				Root:       root,
@@ -139,7 +164,7 @@ func TestRunOversizedEventLine(t *testing.T) {
 	)
 	tests := []struct {
 		name string
-		// lead precedes the filler in the output text and shifts where the line is cut.
+		// lead precedes the filler in the output text, after the timeout panic, and shifts where the line is cut.
 		lead   string
 		filler string
 		count  int
@@ -165,10 +190,10 @@ func TestRunOversizedEventLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// A reader that drops the line sees TestAdd fail; one that keeps its start sees the timeout first.
-			fakeGo(t, printed(`{"Action":"start","Package":"`+calcPkg+`"}`)+
+			fakeGo(t, printed(`{"Time":"2026-01-01T00:00:00Z","Action":"start","Package":"`+calcPkg+`"}`)+
 				printed(`{"Action":"run","Package":"`+calcPkg+`","Test":"TestAdd"}`)+
-				`printf '%s' '{"Action":"output","Package":"`+calcPkg+`","Test":"TestAdd","Output":"`+
-				tt.lead+`panic: test timed out after 1s\n'`+"\n"+
+				`printf '%s' '{"Time":"2026-01-01T00:00:02Z","Action":"output","Package":"`+calcPkg+`","Test":"TestAdd","Output":"`+
+				`panic: test timed out after 2s\n`+tt.lead+`'`+"\n"+
 				fmt.Sprintf("yes '%s' | head -n %d | tr -d '\\n'\n", tt.filler, tt.count)+
 				printed(`"}`)+
 				printed(`{"Action":"fail","Package":"`+calcPkg+`","Test":"TestAdd"}`)+

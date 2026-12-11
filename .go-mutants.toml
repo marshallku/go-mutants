@@ -1,0 +1,173 @@
+# Mutants that no test can tell from the original. IDs are positional: re-check each after the code it names changes.
+
+# internal/mutator
+[[skip]]
+id = "internal/mutator/append_skip.go:findAppendSkip:LOGICAL:3"
+why = "Lhs!=1 with Rhs==1 needs a multi-value Rhs, which is never append"
+[[skip]]
+id = "internal/mutator/append_skip.go:findAppendSkip:FIELD_DROP:1"
+why = "candidate.pos only orders Generate output across kinds; every reporter re-sorts by file, line, ID"
+[[skip]]
+id = "internal/mutator/ctx_detach.go:findCtxDetach:FIELD_DROP:1"
+why = "candidate.pos only orders Generate output across kinds; every reporter re-sorts by file, line, ID"
+[[skip]]
+id = "internal/mutator/defer_drop.go:findDeferDrop:FIELD_DROP:1"
+why = "candidate.pos only orders Generate output across kinds; every reporter re-sorts by file, line, ID"
+[[skip]]
+id = "internal/mutator/loop_break.go:findLoopBreak:FIELD_DROP:1"
+why = "candidate.pos only orders Generate output across kinds; every reporter re-sorts by file, line, ID"
+[[skip]]
+id = "internal/mutator/return_zero.go:findReturnZero:FIELD_DROP:1"
+why = "candidate.pos only orders Generate output across kinds; every reporter re-sorts by file, line, ID"
+[[skip]]
+id = "internal/mutator/call_drop.go:namedLikeOutput:LOOP_BREAK:1"
+why = "the break is reached only for names starting with print, which can never match the log stem"
+[[skip]]
+id = "internal/mutator/ctx_detach.go:pass.importedAs:LOOP_BREAK:1"
+why = "only a file importing context twice (blank, then named) tells the difference"
+[[skip]]
+id = "internal/mutator/field_drop.go:findFieldDrop:LOOP_CTRL:1"
+why = "struct literals cannot mix keyed and unkeyed elements; map elements are always keyed"
+[[skip]]
+id = "internal/mutator/field_drop.go:pass.elementRemoval:COND_BOUNDARY:1"
+why = "a composite literal element never ends at EOF"
+[[skip]]
+id = "internal/mutator/mutator.go:Generate:RETURN_BOOL_FLIP:1"
+why = "ast.Inspect ignores the return value for nil nodes"
+[[skip]]
+id = "internal/mutator/mutator.go:pass.fprintsToStdStream:COND_BOUNDARY:1"
+why = "fmt.Fprint* with no arguments does not type-check"
+[[skip]]
+id = "internal/mutator/token.go:pass.inMakeCapacity:LOOP_BREAK:1"
+why = "differs only for a make nested in another make's length argument"
+[[skip]]
+id = "internal/mutator/token.go:operatorOf:FIELD_DROP:9"
+why = "operand is read only for + and +=, never for inc/dec"
+[[skip]]
+id = "internal/mutator/token.go:operatorOf:RETURN_BOOL_FLIP:4"
+why = "token.ILLEGAL is in no swap map"
+[[skip]]
+id = "internal/mutator/token.go:pass.clampsToBound:LOGICAL:5"
+why = "differs only for `if n > m[k] { n, ok = m[k] }`-shaped code"
+
+# internal/viable
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_BOOL_FLIP:2"
+why = "callers ignore the mutant and ok when err != nil"
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_ZERO:5"
+why = "callers ignore the mutant and ok when err != nil"
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_BOOL_FLIP:3"
+why = "callers ignore the mutant and ok when err != nil"
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_ZERO:8"
+why = "callers ignore the mutant and ok when err != nil"
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_ZERO:11"
+why = "callers ignore the returned mutant when ok is false"
+[[skip]]
+id = "internal/viable/viable.go:Filter.Check:RETURN_ZERO:20"
+why = "callers ignore the returned mutant when ok is false"
+[[skip]]
+id = "internal/viable/viable.go:dependencies.Import:RETURN_ZERO:4"
+why = "go/types turns a (nil, nil) importer result into an error itself"
+[[skip]]
+id = "internal/viable/viable.go:mutatedFile.repair:RETURN_BOOL_FLIP:1"
+why = "a no-op repair is caught by the second type check"
+[[skip]]
+id = "internal/viable/viable.go:mutatedFile.toOriginal:RETURN_BOOL_FLIP:1"
+why = "a no-op repair is caught by the second type check"
+[[skip]]
+id = "internal/viable/viable.go:mutatedFile.toOriginal:LOOP_CTRL:1"
+why = "edits are sorted, so every later edit also lies after the repair"
+
+# internal/patch, coverage, source
+[[skip]]
+id = "internal/patch/diff.go:parseDiff:ASSIGN_OP:1"
+why = "a ---/+++ header is only accepted at index 0, so i = 2 equals i += 2"
+[[skip]]
+id = "internal/patch/patch.go:funcAt:COND_BOUNDARY:2"
+why = "an edit can start at fn.End() only by inserting at EOF right after a closing brace with no newline, which never type-checks"
+[[skip]]
+id = "internal/coverage/coverage.go:readHeader:RETURN_ZERO:1"
+why = "the scanner error is sticky; Parse's scanner.Err check after the loop returns it"
+[[skip]]
+id = "internal/source/source.go:Go.env:RETURN_ZERO:1"
+why = "nil Env means the current environment for go/packages"
+[[skip]]
+id = "internal/source/source.go:Go.Load:FIELD_DROP:5"
+why = "go/packages creates a FileSet when Config.Fset is nil"
+[[skip]]
+id = "internal/source/source.go:ModuleRoot:RETURN_ZERO:2"
+why = "a dir go env cannot run in makes packages.Load fail right after, so Load still errors"
+
+# internal/report, htmlreport, runner
+[[skip]]
+id = "internal/report/report.go:WriteJSON:CALL_DROP:1"
+why = "SetEscapeHTML only changes whether <, >, & are written as \\u escapes; decoded JSON is identical"
+[[skip]]
+id = "internal/htmlreport/schema.go:WriteSchemaJSON:CALL_DROP:1"
+why = "SetEscapeHTML only changes whether <, >, & are written as \\u escapes; decoded JSON is identical"
+[[skip]]
+id = "internal/htmlreport/html.go:newPageView:ARITH:1"
+why = "file anchors f-1, f0.. instead of f1, f2..: still unique and used consistently"
+[[skip]]
+id = "internal/htmlreport/html.go:newFileView:ARITH:2"
+why = "mutant anchors two lower: still unique across files and used consistently"
+[[skip]]
+id = "internal/htmlreport/html.go:markLine:COND_BOUNDARY:3"
+why = "among equally severe mutants on a line either may be the link target"
+[[skip]]
+id = "internal/htmlreport/schema.go:schemaFileOf:FIELD_DROP:3"
+why = "a file group is never empty, so append always yields a non-nil slice"
+[[skip]]
+id = "internal/htmlreport/schema.go:locatingEdit:ERROR_BRANCH_SKIP:1"
+why = "Sorted returns no edits on error and the no-edits guard returns an error"
+[[skip]]
+id = "internal/runner/stream.go:packageRun.observe:LOGICAL:2"
+why = "go test emits one package-level pass, fail or skip, and nothing else at package level but start and output"
+[[skip]]
+id = "internal/runner/stream.go:lineWriter.Write:COND_BOUNDARY:2"
+why = "a line of exactly maxEventLine bytes still decodes before the cut flag is consulted"
+[[skip]]
+id = "internal/runner/stream.go:tail.trim:COND_BOUNDARY:1"
+why = "trimming at exactly 2*maxOutputTail stays within the documented bounds"
+[[skip]]
+id = "internal/runner/runner.go:writeOverlay:ERROR_BRANCH_SKIP:1"
+why = "a missing source becomes nil and Apply then fails, so the mutant is still an ERROR"
+
+# internal/app
+[[skip]]
+id = "internal/app/app.go:Run:FIELD_DROP:1"
+why = "an empty dir already means the working directory"
+[[skip]]
+id = "internal/app/mutate.go:prepare:ERROR_BRANCH_SKIP:1"
+why = "source.Load finds the module root again and fails with the same error"
+[[skip]]
+id = "internal/app/byid.go:lookUp:ERROR_BRANCH_SKIP:2"
+why = "source.Load finds the module root again and fails with the same error"
+[[skip]]
+id = "internal/app/app.go:invocation.golang:FIELD_DROP:2"
+why = "GOTMPDIR has no visible effect on go list/env when they exit normally"
+[[skip]]
+id = "internal/app/args.go:options.dependentsOf:FIELD_DROP:2"
+why = "GOTMPDIR has no visible effect on go list when it exits normally"
+[[skip]]
+id = "internal/app/coverage.go:probe.unexecuted:DEFER_DROP:1"
+why = "an unclosed file in a short-lived process changes nothing visible"
+[[skip]]
+id = "internal/app/output.go:readPatches:DEFER_DROP:1"
+why = "an unclosed file in a short-lived process changes nothing visible"
+[[skip]]
+id = "internal/app/args.go:options.register:ARITH:1"
+why = "the default worker count is visible only as concurrency"
+[[skip]]
+id = "internal/app/args.go:options.withConfig:COND_BOUNDARY:2"
+why = "a timeout of 0 already means derive one"
+[[skip]]
+id = "internal/app/coverage.go:probe.unexecuted:LOOP_BREAK:1"
+why = "every mutator makes exactly one edit of its own"
+[[skip]]
+id = "internal/app/mutate.go:loadPatches:RETURN_BOOL_FLIP:2"
+why = "the bool is ignored when err is non-nil"

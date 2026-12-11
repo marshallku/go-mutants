@@ -61,7 +61,7 @@ func Select(list string) (map[mutant.Kind]bool, error) {
 		if name == selectNone {
 			continue
 		}
-		matched := name == selectAll || name == string(groupAST) || name == string(groupToken)
+		matched := false
 		for kind, d := range registry {
 			if name == selectAll || name == string(d.group) || name == d.name {
 				selected[kind] = true

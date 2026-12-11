@@ -2,13 +2,16 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/report"
 )
 
@@ -28,7 +32,22 @@ const (
 	// longTimeout marks the test binaries of the mutant runs: the baseline's run with go test's own default.
 	longTimeout     = "9m"
 	longTimeoutFlag = "-test.timeout=9m0s"
+	// defaultTimeoutFlag is what go test passes on without a -timeout of its own, as the baseline's does.
+	defaultTimeoutFlag = "-test.timeout=10m0s"
 )
+
+// holding is a test that does not return within any wait of these tests.
+const holding = `package quota
+
+import (
+	"testing"
+	"time"
+)
+
+func TestHold(t *testing.T) {
+	time.Sleep(time.Hour)
+}
+`
 
 // keepWork makes every go command leave its work directory behind, as one that is killed does.
 const keepWork = "GOFLAGS=-work"
@@ -59,13 +78,15 @@ func startTool(t *testing.T, dir string, args ...string) *tool {
 	return p
 }
 
-// descendants returns the command lines of the live processes that inherited the tool's TMPDIR.
+// descendants returns the command lines of the live processes whose TMPDIR is the tool's or lies below it, where
+// the tool puts the one of every test binary.
 func (p *tool) descendants(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		t.Fatal(err)
 	}
+	inherited := regexp.MustCompile(`(^|\x00)TMPDIR=` + regexp.QuoteMeta(p.temp) + `(/[^\x00]*)?\x00`)
 	var found []string
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry.Name()); err != nil {
@@ -73,7 +94,7 @@ func (p *tool) descendants(t *testing.T) []string {
 		}
 		// A process of another user, and one that is gone by now, cannot be read.
 		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil || !bytes.Contains(environ, []byte("TMPDIR="+p.temp+"\x00")) {
+		if err != nil || !inherited.Match(environ) {
 			continue
 		}
 		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
@@ -84,14 +105,14 @@ func (p *tool) descendants(t *testing.T) []string {
 	return found
 }
 
-// awaitMutantRuns returns once the test binaries of n mutant runs are alive at the same time.
-func (p *tool) awaitMutantRuns(t *testing.T, n int) {
+// awaitTestRuns returns once n test binaries with the timeout flag are alive at the same time.
+func (p *tool) awaitTestRuns(t *testing.T, flag string, n int) {
 	t.Helper()
 	deadline := time.After(startDeadline)
 	for {
 		alive := 0
 		for _, cmdline := range p.descendants(t) {
-			if strings.Contains(cmdline, longTimeoutFlag) {
+			if strings.Contains(cmdline, flag) {
 				alive++
 			}
 		}
@@ -100,9 +121,9 @@ func (p *tool) awaitMutantRuns(t *testing.T, n int) {
 		}
 		select {
 		case err := <-p.exited:
-			t.Fatalf("the tool exited before a mutant ran: %v\n%s", err, p.stderr.String())
+			t.Fatalf("the tool exited before its test binaries ran: %v\n%s", err, p.stderr.String())
 		case <-deadline:
-			t.Fatalf("%d mutants did not run at once within %s", n, startDeadline)
+			t.Fatalf("%d test binaries with %s did not run at once within %s", n, flag, startDeadline)
 		case <-time.After(pollInterval):
 		}
 	}
@@ -158,37 +179,108 @@ func exitCode(err error) int {
 	return 0
 }
 
+// unlocking is a function with a deferred unlock that no test calls.
+const unlocking = `package quota
+
+import "sync"
+
+func %s(mu *sync.Mutex) {
+	mu.Lock()
+	defer mu.Unlock()
+}
+`
+
 func TestInterrupt(t *testing.T) {
-	// Without the deferred unlock the next call blocks, so the test binary of either mutant runs into its timeout.
+	const (
+		// Without the deferred unlock the next call blocks, so the test binary of either mutant runs into its
+		// timeout. TestRefresh has left a temporary file by then.
+		refresh = "quota.go:Tracker.Refresh:DEFER_DROP:2"
+		used    = "quota.go:Tracker.Used:DEFER_DROP:1"
+		// The files of these two come before and after quota.go. No test executes them, so the first has its
+		// verdict without a test run, and the second gets no worker while the two above keep both busy.
+		idle  = "idle.go:idle:DEFER_DROP:1"
+		spare = "spare.go:spare:DEFER_DROP:1"
+	)
+	pending := verdict{status: mutant.StatusPending}
 	tests := []struct {
-		name string
-		args []string
-		// runs is how many mutant runs are alive at once when the interrupt comes.
-		runs int
+		name  string
+		args  []string
+		files map[string]string
+		// running marks the test binaries that are alive, runs of them at once, when the interrupt comes.
+		running    string
+		runs       int
+		want       map[string]verdict
+		wantStderr string
+		// wantSchema is the status of every mutant in the report file.
+		wantSchema map[string]string
 	}{
-		{"every mutant", []string{"all", "--mutators", "defer-drop", "-j", "2", "--timeout", longTimeout}, 2},
-		{"one mutant by ID", []string{"run", "--id", "quota.go:Tracker.Used:DEFER_DROP:1", "--timeout", longTimeout}, 1},
+		{
+			name:       "every mutant",
+			args:       []string{"all", "--json", "--mutators", "defer-drop", "-j", "2", "--timeout", longTimeout},
+			running:    longTimeoutFlag,
+			runs:       2,
+			want:       map[string]verdict{idle: uncovered, refresh: pending, used: pending, spare: pending},
+			wantStderr: "go-mutants: interrupted with 3 of 4 mutants not judged\n",
+			wantSchema: map[string]string{idle: "NoCoverage", refresh: "Pending", used: "Pending", spare: "Pending"},
+		},
+		{
+			name:       "the baseline",
+			args:       []string{"all", "--json", "--mutators", "defer-drop", "--timeout", longTimeout},
+			files:      map[string]string{"hold_test.go": holding},
+			running:    defaultTimeoutFlag,
+			runs:       1,
+			want:       map[string]verdict{idle: pending, refresh: pending, used: pending, spare: pending},
+			wantStderr: "go-mutants: interrupted with 4 of 4 mutants not judged\n",
+		},
+		{
+			name:       "one mutant by ID",
+			args:       []string{"run", "--json", "--id", used, "--timeout", longTimeout},
+			running:    longTimeoutFlag,
+			runs:       1,
+			want:       map[string]verdict{used: pending},
+			wantStderr: "go-mutants: interrupted with 1 of 1 mutants not judged\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			copyFixture(t, "quota", dir)
+			addFiles(t, dir, map[string]string{
+				"idle.go":  fmt.Sprintf(unlocking, "idle"),
+				"spare.go": fmt.Sprintf(unlocking, "spare"),
+			})
+			addFiles(t, dir, tt.files)
 			before := tree(t, dir)
-			p := startTool(t, dir, tt.args...)
-			p.awaitMutantRuns(t, tt.runs)
+			args := tt.args
+			schema := filepath.Join(t.TempDir(), "report.json")
+			if tt.wantSchema != nil {
+				args = append(args, "--report-json", schema)
+			}
+			p := startTool(t, dir, args...)
+			p.awaitTestRuns(t, tt.running, tt.runs)
 
 			if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
 			}
 			select {
 			case err := <-p.exited:
-				if code := exitCode(err); code != report.ExitUnmeasurable || p.stdout.Len() > 0 {
-					t.Errorf("exit %d (%v), stdout %q; want 2 and no results\nstderr: %s",
-						code, err, p.stdout.String(), p.stderr.String())
+				got := readOutcome(t, exitCode(err), p.stdout.String(), p.stderr.String())
+				got.check(t, report.ExitUnmeasurable, tt.want)
+				if got.stderr != tt.wantStderr {
+					t.Errorf("stderr %q, want %q", got.stderr, tt.wantStderr)
 				}
 			case <-time.After(promptly):
 				t.Fatalf("the tool still runs %s after the interrupt", promptly)
+			}
+			if tt.wantSchema != nil {
+				statuses := map[string]string{}
+				for id, v := range readSchema(t, schema) {
+					statuses[id] = v.status
+				}
+				if !reflect.DeepEqual(statuses, tt.wantSchema) {
+					t.Errorf("report file statuses %v, want %v", statuses, tt.wantSchema)
+				}
 			}
 			p.checkLeftNothing(t, dir, before)
 		})
@@ -259,8 +351,15 @@ func TestProgress(t *testing.T) {
 			args:   []string{"all", "--mutators", "return-flip"},
 			want:   "\r[1/2]\r[2/2]" + clearLine,
 		},
-		{name: "turned off", stderr: terminal, args: []string{"all", "--mutators", "none", "--no-progress"}},
-		{name: "not on a file", stderr: file, args: []string{"all", "--mutators", "none"}},
+		{
+			name:   "on a terminal for mutants given by ID",
+			stderr: terminal,
+			args:   []string{"run", "--id", "greet.go:IsBlank:RETURN_BOOL_FLIP:1"},
+			want:   "\r[1/1]" + clearLine,
+		},
+		{name: "turned off", stderr: terminal, args: []string{"all", "--mutators", "return-flip", "--no-progress"}},
+		// The run is over long before the first line that a file gets is due.
+		{name: "not on a file within the first interval", stderr: file, args: []string{"all", "--mutators", "return-flip"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -281,7 +380,9 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		args []string
+		// fixture is the module, greeter unless set.
+		fixture string
+		args    []string
 		// added goes into the module before the run.
 		added map[string]string
 		want  int
@@ -289,6 +390,13 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 		named string
 	}{
 		{name: "every mutant run", args: []string{"all"}, want: report.ExitClean},
+		{
+			// TestRefresh leaves a temporary file in the baseline and before either mutant makes it hang.
+			name:    "test binaries that leave temporary files and run into the timeout",
+			fixture: "quota",
+			args:    []string{"all", "--mutators", "defer-drop", "-j", "2", "--timeout", shortTimeout},
+			want:    report.ExitClean,
+		},
 		{name: "mutants only listed", args: []string{"all", "--list"}, want: report.ExitClean},
 		{name: "one mutant shown", args: []string{"show", "--id", "greet.go:IsBlank:COND_NEGATE:1"}, want: report.ExitClean},
 		{
@@ -304,7 +412,7 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			copyFixture(t, "greeter", dir)
+			copyFixture(t, cmp.Or(tt.fixture, "greeter"), dir)
 			addFiles(t, dir, tt.added)
 			before := tree(t, dir)
 			p := startTool(t, dir, tt.args...)

@@ -30,7 +30,7 @@ func TestExitCode(t *testing.T) {
 		{"lived with output hint", []mutant.Result{result(mutant.StatusLived, mutant.HintOutput)}, report.ExitClean},
 		{"lived", []mutant.Result{result(mutant.StatusLived, "")}, report.ExitGaps},
 		{"not covered", []mutant.Result{result(mutant.StatusNotCovered, "")}, report.ExitGaps},
-		{"not covered with output hint", []mutant.Result{result(mutant.StatusNotCovered, mutant.HintOutput)}, report.ExitGaps},
+		{"not covered with output hint", []mutant.Result{result(mutant.StatusNotCovered, mutant.HintOutput)}, report.ExitClean},
 		{"gap after a clean result", []mutant.Result{result(mutant.StatusKilled, ""), result(mutant.StatusLived, "")}, report.ExitGaps},
 		{"error", []mutant.Result{result(mutant.StatusError, "")}, report.ExitUnmeasurable},
 		{"error after a gap", []mutant.Result{result(mutant.StatusLived, ""), result(mutant.StatusError, "")}, report.ExitUnmeasurable},
@@ -38,6 +38,23 @@ func TestExitCode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := report.ExitCode(report.Run{Results: tt.results}); got != tt.want {
+				t.Errorf("ExitCode = %d, want %d", got, tt.want)
+			}
+		})
+	}
+	outputAsGap := []struct {
+		name   string
+		result mutant.Result
+		want   int
+	}{
+		{"lived with output hint", result(mutant.StatusLived, mutant.HintOutput), report.ExitGaps},
+		{"not covered with output hint", result(mutant.StatusNotCovered, mutant.HintOutput), report.ExitGaps},
+		{"killed with output hint", result(mutant.StatusKilled, mutant.HintOutput), report.ExitClean},
+	}
+	for _, tt := range outputAsGap {
+		t.Run("output is a gap/"+tt.name, func(t *testing.T) {
+			run := report.Run{Results: []mutant.Result{tt.result}, OutputIsGap: true}
+			if got := report.ExitCode(run); got != tt.want {
 				t.Errorf("ExitCode = %d, want %d", got, tt.want)
 			}
 		})
@@ -183,6 +200,11 @@ func TestWriteTextPending(t *testing.T) {
 					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}},
 				Status: mutant.StatusPending,
 			},
+			{
+				Mutant: mutant.Mutant{ID: "main.go:main:PATCH:0a1b2c3d", Kind: mutant.KindPatch, Func: "main", File: "main.go",
+					Abs: mainAbs, Line: 4, Edits: []mutant.Edit{run}, Why: "nothing checks\nthat main runs"},
+				Status: mutant.StatusPending,
+			},
 		},
 		Sources: map[string][]byte{mainAbs: []byte(mainSrc)},
 	}
@@ -190,18 +212,44 @@ func TestWriteTextPending(t *testing.T) {
 	if err := report.WriteText(&out, listed); err != nil {
 		t.Fatalf("WriteText: %v", err)
 	}
-	want := `Pending (1):
-  main.go: main (1)
+	want := `Pending (2):
+  main.go: main (2)
     main.go:main:CALL_DROP:1  PENDING
       main.go:4
       @@ -4 +3,0 @@
       -	run()
+    main.go:main:PATCH:0a1b2c3d  PENDING
+      main.go:4
+      why: nothing checks
+      that main runs
+      @@ -4 +3,0 @@
+      -	run()
 
-2 mutants: SKIPPED 1, PENDING 1
-Pre-filter discarded 0 candidates.
+3 mutants: SKIPPED 1, PENDING 2
 `
 	if out.String() != want {
 		t.Errorf("WriteText:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestWriteTextPreFilterSummary(t *testing.T) {
+	tests := []struct {
+		discarded int
+		want      string
+	}{
+		{0, "1 mutants: KILLED 1\n"},
+		{1, "1 mutants: KILLED 1\nPre-filter discarded 1 candidate.\n"},
+		{2, "1 mutants: KILLED 1\nPre-filter discarded 2 candidates.\n"},
+	}
+	for _, tt := range tests {
+		var out strings.Builder
+		run := report.Run{Results: []mutant.Result{result(mutant.StatusKilled, "")}, Discarded: tt.discarded}
+		if err := report.WriteText(&out, run); err != nil {
+			t.Fatalf("WriteText: %v", err)
+		}
+		if out.String() != tt.want {
+			t.Errorf("%d discarded: WriteText = %q, want %q", tt.discarded, out.String(), tt.want)
+		}
 	}
 }
 

@@ -66,6 +66,36 @@ func TestMemoryLimit(t *testing.T) {
 			}
 		}
 	})
+	unstartable := []struct {
+		name, limit string
+		// wantDetail starts the detail of the ERROR.
+		wantDetail string
+	}{
+		{
+			// The kernel has no room for the arguments of the test binary.
+			name:       "a limit under which the test binary cannot be started",
+			limit:      "1",
+			wantDetail: "cannot run the test binary under the memory limit: exec ",
+		},
+		{
+			// The kernel kills the test binary before the Go runtime can say why.
+			name:       "a limit under which the test binary is killed without a word",
+			limit:      "16MiB",
+			wantDetail: "the test binary died before any test started: the memory limit of 16777216 bytes is too low for it",
+		},
+	}
+	for _, tt := range unstartable {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "batcher", dir)
+			got := runJSON(t, dir, "all", "--mutators", "cond-negate", "--memory-limit", tt.limit)
+			got.check(t, report.ExitUnmeasurable, map[string]verdict{wrong: {status: mutant.StatusError}})
+			if detail := got.extras[wrong].Detail; !strings.HasPrefix(detail, tt.wantDetail) {
+				t.Errorf("%s: detail %q, want it to start with %q", wrong, detail, tt.wantDetail)
+			}
+		})
+	}
 	t.Run("the flag overrides the configuration and 0 lifts the limit", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()

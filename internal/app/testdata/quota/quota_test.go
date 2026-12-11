@@ -3,6 +3,8 @@ package quota
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -41,7 +43,22 @@ func TestLargest(t *testing.T) {
 	}
 }
 
+// TestRefresh leaves a temporary file behind and, when it is stopped before its cleanup, a directory that
+// nothing can be removed from.
 func TestRefresh(t *testing.T) {
+	scratch, err := os.CreateTemp("", "usage-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch.Close()
+	locked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(locked, "usage"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
 	var tracker Tracker
 	tracker.Refresh(context.Background(), func(context.Context) (int, error) { return 40, nil })
 	if got := tracker.Used(); got != 40 {

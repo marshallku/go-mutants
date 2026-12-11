@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -21,21 +22,25 @@ const (
 	maxEscape = 6
 
 	actionStart  = "start"
-	actionRun    = "run"
 	actionOutput = "output"
 	actionPass   = "pass"
 	actionFail   = "fail"
 	actionSkip   = "skip"
 
-	timeoutPanic  = "panic: test timed out after "
-	fatalError    = "fatal error: "
-	signalReport  = "signal: "
-	droppedNotice = "[earlier output dropped]\n"
-	closedOutput  = `"}`
+	timeoutPanicFormat = "panic: test timed out after %s\n"
+	fatalError         = "fatal error: "
+	signalReport       = "signal: "
+	droppedNotice      = "[earlier output dropped]\n"
+	closedOutput       = `"}`
 )
+
+// outOfMemory matches the fatal error of a Go runtime that the operating system refused memory.
+var outOfMemory = regexp.MustCompile(
+	`^fatal error: .*(out of memory|cannot allocate memory|cannot map pages|failed to reserve page summary memory)`)
 
 // event is one line of `go test -json` output. Build output lines carry ImportPath instead of Package.
 type event struct {
+	Time        time.Time
 	Action      string
 	Package     string
 	ImportPath  string
@@ -49,37 +54,45 @@ type event struct {
 type packageRun struct {
 	// started reports that the test binary was built and started.
 	started bool
-	ranTest bool
+	// startedAt is go test's time for the start of the test binary; zero when the event carried none.
+	startedAt time.Time
+	ranTest   bool
 	// end is the event that ended the run, its pass, fail or skip without a test name; nil until it arrives.
 	end *event
 	// failed holds the names of the tests that failed, subtests included, in the order of their events.
 	failed []string
-	// timedOut reports the panic of the test binary's own -timeout.
+	// timeoutPanic is the line the testing package ends the test binary with at its -timeout; "" looks for none.
+	timeoutPanic string
+	timeout      time.Duration
+	// timedOut reports that line, no sooner after the start than the timeout allows it.
 	timedOut bool
+	death    death
+	// midLine reports that the output so far ends inside a line.
+	midLine bool
+	output  tail
+}
+
+// death is what the last lines of a test binary's output say about its end. Any test event after them takes it
+// back: a test binary that still reports on its tests did not die there.
+type death struct {
 	// starved reports a fatal error of a Go runtime that the operating system refused memory.
 	starved bool
-	// signalled reports that a signal ended the test binary before it could print anything.
+	// signalled reports that a signal ended the test binary while no test was running.
 	signalled bool
 	// limitFailure is the line ExecLimited left when it could not start the test binary, or "".
 	limitFailure string
-	output       tail
-}
-
-// dying reports that the test binary printed the timeout panic or the fatal error it ends with. Nothing it
-// prints after that changes its verdict: what follows are the stacks of all its goroutines.
-func (r *packageRun) dying() bool {
-	return r.timedOut || r.starved
 }
 
 func (r *packageRun) observe(e event) {
 	switch {
 	case e.Action == actionStart:
 		r.started = true
-	case e.Action == actionRun:
-		r.ranTest = true
+		r.startedAt = e.Time
 	case e.Action == actionOutput:
-		r.scan(e.Output)
+		r.scan(e)
 	case e.Test != "":
+		r.ranTest = true
+		r.death = death{}
 		if e.Action == actionFail && len(r.failed) < maxFailedTests {
 			r.failed = append(r.failed, e.Test)
 		}
@@ -88,22 +101,33 @@ func (r *packageRun) observe(e event) {
 	}
 }
 
-// scan keeps the end of the output and the marks a verdict depends on, which may lie anywhere in it. Every
-// output event holds one line or, of a long line, one piece.
-func (r *packageRun) scan(text string) {
-	r.output.WriteString(text)
-	r.timedOut = r.timedOut || strings.Contains(text, timeoutPanic)
-	r.starved = r.starved || holds(text, fatalError, outOfMemory)
-	r.signalled = r.signalled || holds(text, signalReport, killedBySignal)
-	if reason, ok := limitFailureIn(text); ok && r.limitFailure == "" {
-		r.limitFailure = reason
+// scan keeps the end of the output and reads the lines that only the testing package, the Go runtime, go test
+// and ExecLimited write: each starts a line of output, where a test that logs or quotes the same text indents
+// it. Every output event holds one line or, of a long line, one piece.
+func (r *packageRun) scan(e event) {
+	r.output.WriteString(e.Output)
+	startsLine := !r.midLine
+	r.midLine = !strings.HasSuffix(e.Output, "\n")
+	if !startsLine {
+		return
+	}
+	switch {
+	case r.timeoutPanic != "" && strings.HasPrefix(e.Output, r.timeoutPanic):
+		r.timedOut = r.timedOut || r.overdue(e.Time)
+	case strings.HasPrefix(e.Output, fatalError):
+		r.death.starved = r.death.starved || outOfMemory.MatchString(e.Output)
+	case e.Test != "":
+	case strings.HasPrefix(e.Output, signalReport):
+		r.death.signalled = true
+	case strings.HasPrefix(e.Output, limitFailureLine):
+		r.death.limitFailure = strings.TrimSpace(strings.TrimPrefix(e.Output, toolPrefix))
 	}
 }
 
-// holds reports whether mark matches text. Every match of mark contains literal, and looking for that first
-// keeps a test binary that floods its output from waiting on the reader until its timeout.
-func holds(text, literal string, mark *regexp.Regexp) bool {
-	return strings.Contains(text, literal) && mark.MatchString(text)
+// overdue reports whether at, go test's time for a line of output, lies a whole timeout after the start of the
+// test binary. Sooner than that the timeout panic is not the testing package's.
+func (r *packageRun) overdue(at time.Time) bool {
+	return !r.startedAt.IsZero() && at.Sub(r.startedAt) >= r.timeout
 }
 
 // stream consumes `go test -json` output line by line while the process runs and keeps, for each package under
@@ -112,16 +136,21 @@ func holds(text, literal string, mark *regexp.Regexp) bool {
 type stream struct {
 	packages map[string]*packageRun
 	build    tail
-	// stop, when set, is called once a test binary is dying.
+	// stop is called once a test binary timed out: what follows are the stacks of all its goroutines.
 	stop func()
 	// err is the first line that was not an event.
 	err error
 }
 
-func newStream(packages []string) *stream {
-	s := &stream{packages: map[string]*packageRun{}}
+// newStream reads the events of packages, whose test binaries run with timeout; zero looks for no timeout panic.
+func newStream(packages []string, timeout time.Duration, stop func()) *stream {
+	s := &stream{packages: map[string]*packageRun{}, stop: stop}
 	for _, pkg := range packages {
-		s.packages[pkg] = &packageRun{}
+		run := &packageRun{timeout: timeout}
+		if timeout > 0 {
+			run.timeoutPanic = fmt.Sprintf(timeoutPanicFormat, timeout)
+		}
+		s.packages[pkg] = run
 	}
 	return s
 }
@@ -143,7 +172,7 @@ func (s *stream) observe(line []byte, cut bool) {
 		return
 	}
 	run.observe(e)
-	if s.stop != nil && run.dying() {
+	if run.timedOut {
 		s.stop()
 	}
 }

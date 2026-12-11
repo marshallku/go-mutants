@@ -12,31 +12,6 @@ import (
 	"github.com/marshallku/go-mutants/internal/source"
 )
 
-// executeMutants runs the diff and all subcommands. A rejected patch makes the exit code ExitUnmeasurable once
-// every accepted mutant has been run and reported.
-func executeMutants(ctx context.Context, inv invocation, opts options) (int, error) {
-	p, err := prepare(inv, opts)
-	if err != nil {
-		return 0, err
-	}
-	run := report.Run{
-		Sources:        p.sel.sources,
-		Discarded:      p.sel.discarded,
-		FilterDisabled: p.sel.disabled,
-		OutputIsGap:    p.cfg.Output == config.OutputGap,
-	}
-	if run.Results, err = verdicts(ctx, inv, p); err != nil {
-		return 0, err
-	}
-	if err := writeReports(inv, p.opts, run); err != nil {
-		return 0, err
-	}
-	if p.rejected {
-		return report.ExitUnmeasurable, nil
-	}
-	return report.ExitCode(run), nil
-}
-
 // plan is everything decided before a test runs.
 type plan struct {
 	opts options
@@ -46,6 +21,46 @@ type plan struct {
 	dependents map[string][]string
 	// rejected reports that the patch file had a line that is not a mutant.
 	rejected bool
+}
+
+// execute judges the selected mutants and reports them. A rejected patch makes the exit code ExitUnmeasurable
+// once every accepted mutant has been run and reported, and so does an interrupt, after which the mutants
+// without a verdict are reported as PENDING.
+func (p plan) execute(ctx context.Context, inv invocation) (int, error) {
+	run := report.Run{
+		Sources:        p.sel.sources,
+		Discarded:      p.sel.discarded,
+		FilterDisabled: p.sel.disabled,
+		OutputIsGap:    p.cfg.Output == config.OutputGap,
+	}
+	var err error
+	if run.Results, err = verdicts(ctx, inv, p); err != nil {
+		return 0, err
+	}
+	if len(run.Results) == 0 && p.opts.filter != nil {
+		fmt.Fprintf(inv.stderr, "go-mutants: no mutant ID matches --filter %q\n", p.opts.filter)
+	}
+	if err := writeReports(inv, p.opts, run); err != nil {
+		return 0, err
+	}
+	unjudged := 0
+	for _, r := range run.Results {
+		if r.Status == mutant.StatusPending {
+			unjudged++
+		}
+	}
+	switch {
+	case p.opts.list && p.rejected:
+		return report.ExitUnmeasurable, nil
+	case p.opts.list:
+		return report.ExitClean, nil
+	case unjudged > 0:
+		fmt.Fprintf(inv.stderr, "go-mutants: interrupted with %d of %d mutants not judged\n", unjudged, len(p.sel.mutants))
+		return report.ExitUnmeasurable, nil
+	case p.rejected:
+		return report.ExitUnmeasurable, nil
+	}
+	return report.ExitCode(run), nil
 }
 
 func prepare(inv invocation, opts options) (plan, error) {
@@ -80,7 +95,7 @@ func prepare(inv invocation, opts options) (plan, error) {
 	if err != nil {
 		return plan{}, err
 	}
-	sel, err := selectMutants(module, criteria{kinds: kinds, targets: targets, cfg: cfg}, patches)
+	sel, err := selectMutants(module, criteria{kinds: kinds, targets: targets, cfg: cfg, filter: opts.filter}, patches)
 	if err != nil {
 		return plan{}, err
 	}
@@ -113,17 +128,13 @@ func loadPatches(inv invocation, file string, rules patch.Rules) ([]mutant.Mutan
 func verdicts(ctx context.Context, inv invocation, p plan) ([]mutant.Result, error) {
 	opts, sel := p.opts, p.sel
 	if opts.list {
-		results := make([]mutant.Result, 0, len(sel.mutants)+len(sel.skipped))
-		for _, m := range sel.mutants {
-			results = append(results, mutant.Result{Mutant: m, Status: mutant.StatusPending})
-		}
-		return append(results, sel.skipped...), nil
+		return append(pending(sel.mutants), sel.skipped...), nil
 	}
 	cfg := opts.runnerConfig(inv, sel.root)
 	cfg.Dependents = p.dependents
-	if bar := newProgress(inv.stderr, opts, len(sel.mutants)); bar != nil {
-		cfg.Done = bar.step
-		defer bar.clear()
+	if shown := newProgress(inv.stderr, opts, len(sel.mutants)); shown != nil {
+		cfg.Done = shown.step
+		defer shown.finish()
 	}
 	results, err := runMutants(ctx, cfg, sel.mutants, opts.coverage(sel.cover))
 	if err != nil {

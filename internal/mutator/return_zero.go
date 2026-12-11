@@ -84,27 +84,25 @@ func (p *pass) zeroValue(typeExpr ast.Expr) (string, bool) {
 	}
 	switch underlying := typ.Underlying().(type) {
 	case *types.Basic:
-		return zeroBasic(underlying)
+		return zeroBasic(underlying), true
 	case *types.Struct, *types.Array:
 		return string(p.file.Src[p.offset(typeExpr.Pos()):p.offset(typeExpr.End())]) + emptyLiteral, true
-	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
-		return zeroNil, true
 	}
-	return "", false
+	// What is left are the pointer, slice, map, channel, function and interface types.
+	return zeroNil, true
 }
 
-func zeroBasic(basic *types.Basic) (string, bool) {
+func zeroBasic(basic *types.Basic) string {
 	switch {
 	case basic.Info()&types.IsBoolean != 0:
-		return zeroBool, true
+		return zeroBool
 	case basic.Info()&types.IsNumeric != 0:
-		return zeroNumber, true
+		return zeroNumber
 	case basic.Info()&types.IsString != 0:
-		return zeroString, true
-	case basic.Kind() == types.UnsafePointer:
-		return zeroNil, true
+		return zeroString
 	}
-	return "", false
+	// The one basic type left that a result can have is unsafe.Pointer.
+	return zeroNil
 }
 
 // alreadyZero reports whether result is the literal form of zero. Both boolean literals count: flipping them

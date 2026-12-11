@@ -69,10 +69,8 @@ func (p *pass) setsZeroValue(kv *ast.KeyValueExpr) bool {
 		return !constant.BoolVal(value)
 	case constant.String:
 		return constant.StringVal(value) == ""
-	case constant.Int, constant.Float, constant.Complex:
-		return constant.Sign(value) == 0
 	}
-	return false
+	return constant.Sign(value) == 0
 }
 
 // elementRemoval deletes element i together with the comma that separates it from its neighbours.

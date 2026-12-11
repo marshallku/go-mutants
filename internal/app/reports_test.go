@@ -84,8 +84,25 @@ why = "fixture reason"
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(page), survivor) {
-			t.Errorf("report.html does not name the survivor %s", survivor)
+		if !strings.Contains(string(page), survivor) || !strings.Contains(string(page), ">Output not verified (1)<") {
+			t.Errorf("report.html does not name the survivor %s as the one mutant whose output is not verified", survivor)
+		}
+	})
+	t.Run("the HTML report follows output = gap", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		copyFixture(t, "greeter", dir)
+		writeConfig(t, dir, `output = "gap"`)
+		html := filepath.Join(dir, "report.html")
+		if code, _, stderr := runText(t, dir, "all", "--mutators", "call-drop", "--report-html", html); code != report.ExitGaps {
+			t.Fatalf("exit %d, stderr %s; want 1", code, stderr)
+		}
+		page, err := os.ReadFile(html)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(page), ">Gaps (1)<") || strings.Contains(string(page), ">Output not verified (") {
+			t.Errorf("report.html does not show the one survivor as a gap:\n%s", page)
 		}
 	})
 	t.Run("survivors grouped by function", func(t *testing.T) {
@@ -110,7 +127,6 @@ Output not verified (1):
       +	if left < 0 {
 
 3 mutants: KILLED 1, LIVED 2
-Pre-filter discarded 0 candidates.
 `
 		if code != report.ExitGaps || stdout != wantText {
 			t.Errorf("exit %d, stdout:\n%s\nwant 1 and:\n%s\nstderr: %s", code, stdout, wantText, stderr)

@@ -172,6 +172,16 @@ func TestWriteHTML(t *testing.T) {
 		})
 	})
 
+	t.Run("survivors that only drop output are gaps when the run says so", func(t *testing.T) {
+		in := htmlInput(t)
+		in.OutputIsGap = true
+		strict := writeHTML(t, in)
+		assertOrder(t, strict, []string{">Gaps (4)<", "h.go:Log:CALL_DROP:1", "h.go:Hello:STRING:1", ">Files<"})
+		if strings.Contains(strict, ">Output not verified (") {
+			t.Error("output keeps a section of unverified output")
+		}
+	})
+
 	t.Run("every mutant is listed with its facts and diff", func(t *testing.T) {
 		entries := map[string][]string{
 			"h.go:Log:CALL_DROP:1": {

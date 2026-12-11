@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,7 +27,9 @@ const (
 
 	tempPattern = "go-mutants-"
 	overlayName = "overlay.json"
-	rootPattern = "."
+	// testTempName is the directory, below the one of a mutant run, for the temporary files of its go test.
+	testTempName = "tmp"
+	rootPattern  = "."
 	// killerSeparator stands between the package pattern and the test name in KilledBy when several packages ran.
 	killerSeparator = ":"
 
@@ -37,13 +38,6 @@ const (
 	detailNoTestsAnywhere    = "neither the package nor the packages that import it have test files"
 	detailUnexecutedAnywhere = "no test of the package or of the packages that import it executes the mutated code"
 )
-
-// outOfMemory matches the fatal errors of a Go runtime that the operating system refused memory.
-var outOfMemory = regexp.MustCompile(
-	`(?m)^fatal error: .*(out of memory|cannot allocate memory|cannot map pages|failed to reserve page summary memory)`)
-
-// killedBySignal matches go test's report of a test binary that a signal ended before it could print anything.
-var killedBySignal = regexp.MustCompile(`(?m)^signal: `)
 
 // decisiveness orders what the failed packages of one mutant run say: a failed test anywhere decides before a
 // timeout, and a timeout before a run that says nothing about the mutant.
@@ -82,7 +76,8 @@ type Config struct {
 // for, or one that cfg.Unexecuted reports, is NOT_COVERED without running anything. A build failure in any
 // package makes the mutant NOT_VIABLE, otherwise a failed test in any makes it KILLED. With several packages,
 // KilledBy names each test as <package pattern>:<test> and holds the tests of the packages that failed before
-// go test, which runs with -failfast, stopped starting the others.
+// go test, which runs with -failfast, stopped starting the others. Once ctx is cancelled, every mutant without a
+// verdict, the ones being tested included, is PENDING.
 func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Result {
 	results := make([]mutant.Result, len(mutants))
 	jobs := make(chan int)
@@ -91,7 +86,7 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 	for range max(cfg.Workers, 1) {
 		wg.Go(func() {
 			for i := range jobs {
-				results[i] = cfg.run(ctx, mutants[i])
+				results[i] = cfg.judge(ctx, mutants[i])
 				if cfg.Done != nil {
 					doneMu.Lock()
 					cfg.Done()
@@ -124,15 +119,22 @@ type testSet struct {
 	timeout time.Duration
 }
 
+// judge runs m unless ctx is cancelled, and drops the verdict of a run that the cancellation cut short.
+func (c Config) judge(ctx context.Context, m mutant.Mutant) mutant.Result {
+	if ctx.Err() == nil {
+		if result := c.run(ctx, m); ctx.Err() == nil {
+			return result
+		}
+	}
+	return mutant.Result{Mutant: m, Status: mutant.StatusPending}
+}
+
 func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 	judges := append([]string{m.Pkg}, c.Dependents[m.Pkg]...)
 	var tested []string
 	var slowest time.Duration
 	for _, pkg := range judges {
-		base, ok := c.Baseline[pkg]
-		if !ok {
-			return mutant.Result{Mutant: m, Status: mutant.StatusError, Detail: "no baseline for package " + pkg}
-		}
+		base := c.Baseline[pkg]
 		if base.HasTests {
 			tested = append(tested, pkg)
 			slowest = max(slowest, base.Elapsed)
@@ -182,10 +184,14 @@ func (c Config) execute(ctx context.Context, m mutant.Mutant, set testSet) (v ve
 		return verdict{}, err
 	}
 	defer func() {
-		err = errors.Join(err, os.RemoveAll(dir))
+		err = errors.Join(err, removeAll(dir))
 	}()
 	overlay, err := writeOverlay(dir, m)
 	if err != nil {
+		return verdict{}, err
+	}
+	testTemp := filepath.Join(dir, testTempName)
+	if err := os.Mkdir(testTemp, ownerOnly); err != nil {
 		return verdict{}, err
 	}
 	// Without -vet=off a mutant that only vet objects to fails the build and reads as NOT_VIABLE.
@@ -199,14 +205,19 @@ func (c Config) execute(ctx context.Context, m mutant.Mutant, set testSet) (v ve
 	}
 	out := goTest(ctx, invocation{
 		root:     c.Root,
-		temp:     c.TempDir,
+		temp:     testTemp,
 		args:     append(args, set.packages...),
 		packages: set.packages,
 		// The test binaries may run one after another.
-		deadline:  set.timeout*time.Duration(len(set.packages)) + buildAllowance,
-		stopDying: true,
+		deadline: set.timeout*time.Duration(len(set.packages)) + buildAllowance,
+		timeout:  set.timeout,
 	})
 	return c.classify(out, set), nil
+}
+
+// overlayFile is the JSON document that go test -overlay reads.
+type overlayFile struct {
+	Replace map[string]string
 }
 
 func writeOverlay(dir string, m mutant.Mutant) (string, error) {
@@ -222,12 +233,12 @@ func writeOverlay(dir string, m mutant.Mutant) (string, error) {
 	if err := os.WriteFile(replacement, mutated, 0o644); err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(struct{ Replace map[string]string }{map[string]string{m.Abs: replacement}})
+	overlay, err := os.Create(filepath.Join(dir, overlayName))
 	if err != nil {
 		return "", err
 	}
-	overlay := filepath.Join(dir, overlayName)
-	return overlay, os.WriteFile(overlay, data, 0o644)
+	err = json.NewEncoder(overlay).Encode(overlayFile{Replace: map[string]string{m.Abs: replacement}})
+	return overlay.Name(), errors.Join(err, overlay.Close())
 }
 
 func (c Config) classify(out outcome, set testSet) verdict {
@@ -240,21 +251,21 @@ func (c Config) classify(out outcome, set testSet) verdict {
 		}
 		return verdict{status: mutant.StatusError, detail: "the build did not finish before the deadline"}
 	}
-	stopped := out.dying()
+	stopped := out.timedOut()
 	passed := 0
 	var failed []int
 	var silent []string
 	for i, pkg := range set.packages {
 		run := out.packages[pkg]
 		switch {
-		case run.dying():
+		case run.end != nil && run.end.Action == actionPass:
+			passed++
+		case run.timedOut:
 			failed = append(failed, i)
 		case run.end == nil:
 			silent = append(silent, pkg)
 		case run.end.Action == actionSkip:
 			return verdict{status: mutant.StatusError, detail: "go test found no test files in " + pkg}
-		case run.end.Action == actionPass:
-			passed++
 		case run.end.FailedBuild != "":
 			return verdict{status: mutant.StatusNotViable}
 		default:
@@ -262,7 +273,7 @@ func (c Config) classify(out outcome, set testSet) verdict {
 		}
 	}
 	// A package stays without a result when -failfast no longer started it after another one failed, or when
-	// the stop at another one's dying test binary cut it short.
+	// the stop at another one's timeout cut it short.
 	if len(failed) == 0 && len(silent) > 0 {
 		return verdict{status: mutant.StatusError, detail: "go test reported no result for " + silent[0] + ": " + out.stderr}
 	}
@@ -310,16 +321,17 @@ func (c Config) failure(run *packageRun) verdict {
 	if !c.limited() {
 		return killed
 	}
-	if run.limitFailure != "" {
-		return verdict{status: mutant.StatusError, detail: run.limitFailure}
-	}
+	died := run.death
+	switch {
+	case run.ranTest && died.starved:
+		killed.detail = fmt.Sprintf("the test binary ran out of memory under the memory limit of %d bytes", c.MemoryLimit)
+	case run.ranTest:
+	case died.limitFailure != "":
+		return verdict{status: mutant.StatusError, detail: died.limitFailure}
 	// A binary that cannot even reach its first test under the limit says nothing about the mutant.
-	if !run.ranTest && (run.starved || run.signalled) {
+	case died.starved || died.signalled:
 		return verdict{status: mutant.StatusError, detail: fmt.Sprintf(
 			"the test binary died before any test started: the memory limit of %d bytes is too low for it", c.MemoryLimit)}
-	}
-	if run.starved {
-		killed.detail = fmt.Sprintf("the test binary ran out of memory under the memory limit of %d bytes", c.MemoryLimit)
 	}
 	return killed
 }

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/marshallku/go-mutants/internal/gitdiff"
@@ -305,8 +306,12 @@ func TestBaseAndStagedAgainstRealGit(t *testing.T) {
 	if _, err := gitdiff.Base(module, "no-such-ref"); err == nil {
 		t.Error("Base with an unknown ref returned no error")
 	}
-	if _, err := gitdiff.Base(t.TempDir(), "HEAD"); err == nil {
-		t.Error("Base outside a git repository returned no error")
+	outside := t.TempDir()
+	if _, err := gitdiff.Base(outside, "HEAD"); err == nil || !strings.HasPrefix(err.Error(), outside+" is not in a git repository") {
+		t.Errorf("Base outside a git repository = %v, want an error that says so of %s", err, outside)
+	}
+	if diff, err := gitdiff.Base(filepath.Join(outside, "missing"), "HEAD"); err == nil {
+		t.Errorf("Base in a directory that does not exist = %+v, want an error", diff)
 	}
 }
 

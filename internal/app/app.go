@@ -81,15 +81,28 @@ func runIn(ctx context.Context, inv invocation, opts options) (_ int, err error)
 	defer func() {
 		err = errors.Join(err, os.RemoveAll(inv.temp))
 	}()
-	if opts.mutates() {
-		return executeMutants(ctx, inv, opts)
+	p, err := newPlan(inv, opts)
+	if err != nil {
+		return 0, err
 	}
-	return executeByID(ctx, inv, opts)
+	if p.opts.command == cmdShow {
+		return show(inv, p.sel)
+	}
+	return p.execute(ctx, inv)
+}
+
+// newPlan selects the mutants of the diff and all subcommands, and looks up the ones run and show name.
+func newPlan(inv invocation, opts options) (plan, error) {
+	if opts.mutates() {
+		return prepare(inv, opts)
+	}
+	return lookUp(inv, opts)
 }
 
 // runMutants runs the baseline of the packages that judge the mutants, their own and cfg.Dependents, and then the
 // mutants with cfg, whose Baseline it fills. With a probe the baseline also measures coverage, and cfg skips the
-// mutants the probe finds unexecuted.
+// mutants the probe finds unexecuted. Every mutant that has no verdict when ctx is cancelled is PENDING, all of
+// them when that happens during the baseline.
 func runMutants(
 	ctx context.Context, cfg runner.Config, mutants []mutant.Mutant, cover *probe,
 ) (_ []mutant.Result, err error) {
@@ -105,6 +118,9 @@ func runMutants(
 		}
 	}
 	if cfg.Baseline, err = runner.RunBaseline(ctx, suite); err != nil {
+		if ctx.Err() != nil {
+			return pending(mutants), nil
+		}
 		return nil, err
 	}
 	if cover != nil && anyTested(cfg.Baseline) {
@@ -112,11 +128,15 @@ func runMutants(
 			return nil, err
 		}
 	}
-	results := runner.Run(ctx, cfg, mutants)
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("interrupted: %w", err)
+	return runner.Run(ctx, cfg, mutants), nil
+}
+
+func pending(mutants []mutant.Mutant) []mutant.Result {
+	results := make([]mutant.Result, len(mutants))
+	for i, m := range mutants {
+		results[i] = mutant.Result{Mutant: m, Status: mutant.StatusPending}
 	}
-	return results, nil
+	return results
 }
 
 // anyTested reports whether the baseline ran a test, without which it writes no cover profile.

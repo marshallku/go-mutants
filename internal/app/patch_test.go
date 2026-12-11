@@ -164,6 +164,11 @@ func TestPatch(t *testing.T) {
 			10: "why is missing",
 			11: "excluded",
 		})
+
+		listed := runJSON(t, dir, "all", "--list", "--mutators", "none", "--patch", patchFile)
+		if listed.code != report.ExitUnmeasurable {
+			t.Errorf("--list with rejected patch lines: exit code %d, want %d", listed.code, report.ExitUnmeasurable)
+		}
 	})
 }
 

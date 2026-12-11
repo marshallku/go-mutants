@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -167,13 +168,19 @@ type criteria struct {
 	kinds   map[mutant.Kind]bool
 	targets scope
 	cfg     config.Config
+	// filter, when set, keeps only the mutants whose ID it matches.
+	filter *regexp.Regexp
 }
 
 func (c criteria) admits(m mutant.Mutant) bool {
 	if m.Hint == mutant.HintOutput && c.cfg.Output == config.OutputSkip {
 		return false
 	}
-	return c.kinds[m.Kind] && c.targets.covers(m.File, m.Line)
+	return c.kinds[m.Kind] && c.targets.covers(m.File, m.Line) && c.names(m.ID)
+}
+
+func (c criteria) names(id string) bool {
+	return c.filter == nil || c.filter.MatchString(id)
 }
 
 type selection struct {
@@ -183,7 +190,7 @@ type selection struct {
 	skipped []mutant.Result
 	// sources holds the original content of every loaded target file by absolute path.
 	sources map[string][]byte
-	// cover shares sources and knows the own edits of every rule-based candidate.
+	// cover is fed the same files as sources, plus each rule-based candidate's own edits.
 	cover     probe
 	discarded int
 	disabled  []string
@@ -195,12 +202,11 @@ type selection struct {
 // selectMutants generates the rule-based mutants that meet c, adds patches, which carry their own validation,
 // and passes both through the pre-filter of their package.
 func selectMutants(module *source.Module, c criteria, patches []mutant.Mutant) (selection, error) {
-	sel := selection{root: module.Root, sources: map[string][]byte{}, generated: map[string][]string{}}
-	sel.cover = probe{module: module.Path, sources: sel.sources, changes: map[string][]mutant.Edit{}}
+	sel := newSelection(module)
 	for _, pkg := range module.Packages {
 		candidates := sel.generate(pkg, c)
 		for _, p := range patches {
-			if p.Pkg == pkg.ImportPath {
+			if p.Pkg == pkg.ImportPath && c.names(p.ID) {
 				candidates = append(candidates, p)
 			}
 		}
@@ -211,10 +217,25 @@ func selectMutants(module *source.Module, c criteria, patches []mutant.Mutant) (
 	return sel, nil
 }
 
+func newSelection(module *source.Module) selection {
+	return selection{
+		root:      module.Root,
+		sources:   map[string][]byte{},
+		cover:     probe{module: module.Path, files: map[string]*source.File{}, changes: map[string][]mutant.Edit{}},
+		generated: map[string][]string{},
+	}
+}
+
+// track makes file known to the reports and to the coverage probe.
+func (sel *selection) track(file *source.File) {
+	sel.sources[file.Abs] = file.Src
+	sel.cover.files[file.Abs] = file
+}
+
 func (sel *selection) generate(pkg *source.Package, c criteria) []mutant.Mutant {
 	var candidates []mutant.Mutant
 	for _, file := range pkg.Files {
-		sel.sources[file.Abs] = file.Src
+		sel.track(file)
 		if c.cfg.Excludes(file.Rel) || !c.targets.coversFile(file.Rel) {
 			continue
 		}

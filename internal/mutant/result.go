@@ -15,6 +15,38 @@ const (
 	StatusPending    Status = "PENDING"
 )
 
+// Class is what a result asks of its reader, the one grouping behind every report and the exit code.
+type Class int
+
+const (
+	// ClassSettled needs no attention: the mutant was caught, cannot be built or is suppressed.
+	ClassSettled Class = iota
+	// ClassGap is a survivor that the tests should have caught.
+	ClassGap
+	// ClassOutput is a survivor that only drops output, where the run does not count those as gaps.
+	ClassOutput
+	// ClassUnjudged is a mutant whose run failed before a verdict.
+	ClassUnjudged
+	ClassPending
+)
+
+// Class groups the result. A mutant survives when its tests pass or when none of them executes it;
+// outputIsGap makes a survivor with the output hint a gap.
+func (r Result) Class(outputIsGap bool) Class {
+	switch r.Status {
+	case StatusError:
+		return ClassUnjudged
+	case StatusPending:
+		return ClassPending
+	case StatusLived, StatusNotCovered:
+		if r.Mutant.Hint == HintOutput && !outputIsGap {
+			return ClassOutput
+		}
+		return ClassGap
+	}
+	return ClassSettled
+}
+
 // Result is the verdict on one mutant.
 type Result struct {
 	Mutant Mutant

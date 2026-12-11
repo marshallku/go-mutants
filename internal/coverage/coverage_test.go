@@ -37,32 +37,33 @@ func at(line, col int) coverage.Pos {
 
 func TestUnexecuted(t *testing.T) {
 	tests := []struct {
-		name       string
-		profile    string
-		file       string
-		start, end coverage.Pos
-		want       bool
+		name    string
+		profile string
+		file    string
+		at      coverage.Pos
+		want    bool
 	}{
-		{"inside an executed block", literalProfile, "a.go", at(4, 1), at(4, 5), false},
-		{"before any block", literalProfile, "a.go", at(1, 1), at(1, 8), false},
-		{"between blocks", literalProfile, "a.go", at(6, 1), at(6, 3), false},
-		{"a whole unexecuted block", literalProfile, "a.go", at(7, 3), at(9, 1), true},
-		{"inside an unexecuted block", literalProfile, "a.go", at(8, 4), at(8, 9), true},
-		{"starting one column before the block", literalProfile, "a.go", at(7, 2), at(8, 1), false},
-		{"ending one column past the block", literalProfile, "a.go", at(8, 4), at(9, 2), false},
-		{"reaching from one unexecuted block into the next", literalProfile, "a.go", at(8, 4), at(12, 2), false},
-		{"on the last column of a block", literalProfile, "a.go", at(13, 3), at(13, 4), true},
-		{"inside the outer of two overlapping blocks only", literalProfile, "a.go", at(20, 3), at(20, 6), true},
-		{"inside an executed block within an unexecuted one", literalProfile, "a.go", at(21, 4), at(21, 6), false},
-		{"a block listed twice, executed once", literalProfile, "a.go", at(30, 3), at(30, 5), false},
-		{"a block listed twice, never executed", literalProfile, "a.go", at(31, 3), at(31, 5), true},
-		{"at an empty block", literalProfile, "a.go", at(40, 9), at(40, 10), false},
-		{"subpackage file", literalProfile, "sub/s.go", at(2, 3), at(2, 5), true},
-		{"block that starts at the first byte of the file", literalProfile, "one.go", at(1, 1), at(1, 2), true},
-		{"unknown file", literalProfile, "c.go", at(3, 2), at(3, 4), false},
-		{"module path sharing a prefix", literalProfile, "2/b.go", at(3, 3), at(3, 5), false},
-		{"same file name in another module", literalProfile, "a.go", at(50, 3), at(50, 5), false},
-		{"header-only profile", "mode: atomic\n", "a.go", at(4, 1), at(4, 5), false},
+		{"inside an executed block", literalProfile, "a.go", at(4, 1), false},
+		{"before any block", literalProfile, "a.go", at(1, 1), false},
+		{"between blocks", literalProfile, "a.go", at(6, 1), false},
+		{"on the first column of an unexecuted block", literalProfile, "a.go", at(7, 3), true},
+		{"inside an unexecuted block", literalProfile, "a.go", at(8, 4), true},
+		{"one column before the block", literalProfile, "a.go", at(7, 2), false},
+		{"on a later line than the block's start but an earlier column", literalProfile, "a.go", at(8, 1), true},
+		{"on the last column of a block", literalProfile, "a.go", at(13, 3), true},
+		{"on the end of a block, which lies outside it", literalProfile, "a.go", at(13, 4), false},
+		{"on the line of the block's end, past its end column", literalProfile, "a.go", at(9, 2), false},
+		{"inside the outer of two overlapping blocks only", literalProfile, "a.go", at(20, 3), true},
+		{"inside an executed block within an unexecuted one", literalProfile, "a.go", at(21, 4), false},
+		{"a block listed twice, executed once", literalProfile, "a.go", at(30, 3), false},
+		{"a block listed twice, never executed", literalProfile, "a.go", at(31, 3), true},
+		{"at an empty block", literalProfile, "a.go", at(40, 9), false},
+		{"subpackage file", literalProfile, "sub/s.go", at(2, 3), true},
+		{"block that starts at the first byte of the file", literalProfile, "one.go", at(1, 1), true},
+		{"unknown file", literalProfile, "c.go", at(3, 2), false},
+		{"module path sharing a prefix", literalProfile, "2/b.go", at(3, 3), false},
+		{"same file name in another module", literalProfile, "a.go", at(50, 3), false},
+		{"header-only profile", "mode: atomic\n", "a.go", at(4, 1), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -70,8 +71,8 @@ func TestUnexecuted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			if got := profile.Unexecuted(tt.file, tt.start, tt.end); got != tt.want {
-				t.Errorf("Unexecuted(%q, %v, %v) = %v, want %v", tt.file, tt.start, tt.end, got, tt.want)
+			if got := profile.Unexecuted(tt.file, tt.at); got != tt.want {
+				t.Errorf("Unexecuted(%q, %v) = %v, want %v", tt.file, tt.at, got, tt.want)
 			}
 		})
 	}
@@ -173,23 +174,23 @@ func TestUnexecutedMatchesGoTestProfile(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		start, end coverage.Pos
-		want       bool
+		name string
+		at   coverage.Pos
+		want bool
 	}{
-		{"call in a package-level initialiser", at(3, 9), at(3, 12), false},
-		{"result of a one-line function the initialiser calls", at(5, 23), at(5, 24), false},
-		{"operator of an executed condition", at(8, 7), at(8, 8), false},
-		{"result in a branch never taken", at(9, 10), at(9, 11), true},
-		{"the whole if statement around that branch", at(8, 2), at(10, 3), false},
-		{"result after the branch", at(11, 9), at(11, 10), false},
-		{"result of a function never called", at(15, 9), at(15, 10), true},
-		{"case expression evaluated although its body never ran", at(20, 9), at(20, 10), false},
-		{"result in that case body", at(20, 22), at(20, 27), true},
+		{"call in a package-level initialiser", at(3, 9), false},
+		{"result of a one-line function the initialiser calls", at(5, 23), false},
+		{"operator of an executed condition", at(8, 7), false},
+		{"result in a branch never taken", at(9, 10), true},
+		{"start of the if statement around that branch", at(8, 2), false},
+		{"result after the branch", at(11, 9), false},
+		{"result of a function never called", at(15, 9), true},
+		{"case expression evaluated although its body never ran", at(20, 9), false},
+		{"result in that case body", at(20, 22), true},
 	}
 	for _, tt := range tests {
-		if got := profile.Unexecuted("p/p.go", tt.start, tt.end); got != tt.want {
-			t.Errorf("%s: Unexecuted(p/p.go, %v, %v) = %v, want %v", tt.name, tt.start, tt.end, got, tt.want)
+		if got := profile.Unexecuted("p/p.go", tt.at); got != tt.want {
+			t.Errorf("%s: Unexecuted(p/p.go, %v) = %v, want %v", tt.name, tt.at, got, tt.want)
 		}
 	}
 }

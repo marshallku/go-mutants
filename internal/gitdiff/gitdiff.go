@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -68,7 +69,7 @@ func names(out []byte) []string {
 func load(dir, against string) (*Diff, error) {
 	prefix, err := git(dir, "rev-parse", "--show-prefix")
 	if err != nil {
-		return nil, err
+		return nil, outsideRepository(dir, err)
 	}
 	if err := requireCommit(dir); err != nil {
 		return nil, err
@@ -87,6 +88,18 @@ func load(dir, against string) (*Diff, error) {
 	return &Diff{Lines: lines, Prefix: strings.TrimSuffix(string(prefix), "\n")}, nil
 }
 
+// notARepository is what git, which runs in the C locale, says about a directory that no repository contains.
+const notARepository = "not a git repository"
+
+// outsideRepository puts git's failure outside a repository in one line; any other failure stays as it is.
+func outsideRepository(dir string, err error) error {
+	if !strings.Contains(err.Error(), notARepository) {
+		return err
+	}
+	return fmt.Errorf("%s is not in a git repository, so there is nothing to diff: "+
+		"mutate every line with the all subcommand", dir)
+}
+
 // requireCommit fails in a repository without any commit. There git rejects every ref, and it diffs the index
 // against the empty tree, which would make every staged line a changed line.
 func requireCommit(dir string) error {
@@ -102,6 +115,7 @@ func requireCommit(dir string) error {
 func git(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +144,65 @@ func TestRun(t *testing.T) {
 	if err != nil || len(leftovers) > 0 {
 		t.Errorf("temporary directories left behind: %v (%v)", leftovers, err)
 	}
+}
+
+// scratchTests leave a temporary directory behind and record it, with the one the testing package gives them, in
+// where.txt of the package directory.
+const scratchTests = `package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestScratch(t *testing.T) {
+	left, err := os.MkdirTemp("", "scratch-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("where.txt", []byte(left+"\n"+t.TempDir()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+func TestTestBinariesKeepTemporaryFilesInTempDir(t *testing.T) {
+	root := testmod.Write(t, map[string]string{"calc/calc.go": calcSrc, "calc/calc_test.go": scratchTests})
+	temp := t.TempDir()
+	checkScratch := func(run string) {
+		t.Helper()
+		recorded, err := os.ReadFile(filepath.Join(root, "calc", "where.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
+		if len(dirs) != 2 {
+			t.Fatalf("where.txt after %s holds %q, want two directories", run, recorded)
+		}
+		for _, dir := range dirs {
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			if !strings.HasPrefix(dir, temp+string(filepath.Separator)) {
+				t.Errorf("the test binary of %s used %s, want a directory below %s", run, dir, temp)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s is still there after %s (%v)", dir, run, err)
+			}
+		}
+	}
+
+	baseline, err := runner.RunBaseline(t.Context(), runner.Suite{Root: root, TempDir: temp, Packages: []string{calcPkg}})
+	if err != nil {
+		t.Fatalf("RunBaseline: %v", err)
+	}
+	checkScratch("the baseline")
+
+	m := sourceFile{root, "calc/calc.go", calcPkg, calcSrc}.replacing(t, "a + b", "b + a")
+	got := runner.Run(t.Context(), runner.Config{Root: root, TempDir: temp, Timeout: mutantTimeout, Baseline: baseline},
+		[]mutant.Mutant{m})[0]
+	if got.Status != mutant.StatusLived {
+		t.Fatalf("status %s (%s), want LIVED", got.Status, got.Detail)
+	}
+	checkScratch("the mutant run")
 }
 
 func TestRunWithoutGo(t *testing.T) {

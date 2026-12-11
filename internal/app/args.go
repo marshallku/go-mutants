@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"runtime"
 	"time"
 
@@ -33,8 +34,8 @@ const (
 
 	usage = `usage: go-mutants diff [--base <ref> | --staged] [flags] [pkg-pattern...]
        go-mutants all [flags] [pkg-pattern...]
-       go-mutants run --id <mutant-id> [--patch <file.jsonl>] [flags]
-       go-mutants show --id <mutant-id> [--patch <file.jsonl>]
+       go-mutants run --id <mutant-id>... [--patch <file.jsonl>] [flags]
+       go-mutants show --id <mutant-id>... [--patch <file.jsonl>]
 `
 )
 
@@ -57,8 +58,11 @@ type options struct {
 	reportHTML  string
 	reportJSON  string
 	noProgress  bool
-	id          string
-	patterns    []string
+	// ids holds the mutant IDs of run and show, in the order given.
+	ids []string
+	// filter, when set, keeps only the mutants of diff and all whose ID it matches.
+	filter   *regexp.Regexp
+	patterns []string
 	// set holds the names of the flags given on the command line, which win over the configuration.
 	set map[string]bool
 }
@@ -109,15 +113,16 @@ func (o *options) register(fs *flag.FlagSet) {
 	}
 	if o.mutates() {
 		fs.StringVar(&o.mutators, flagMutators, defaultMutators, "comma-separated mutator `names` or groups all, ast, token, none")
-		fs.IntVar(&o.workers, flagJobs, max(runtime.NumCPU()/2, 1), "number of mutants tested at once")
+		fs.Func("filter", "keep only the mutants whose ID matches the `regexp`", o.setFilter)
 		fs.BoolVar(&o.list, "list", false, "list the mutants without running any test")
 		fs.StringVar(&o.reportHTML, "report-html", "", "also write a self-contained HTML report to `path`")
 		fs.StringVar(&o.reportJSON, "report-json", "", "also write a mutation-testing-report-schema JSON report to `path`")
-		fs.BoolVar(&o.noProgress, "no-progress", false, "do not show progress on a terminal")
 	} else {
-		fs.StringVar(&o.id, "id", "", "the `mutant-id` to "+o.command)
+		fs.Func("id", "a `mutant-id` to "+o.command+"; may be given more than once", o.addID)
 	}
 	if o.command != cmdShow {
+		fs.IntVar(&o.workers, flagJobs, max(runtime.NumCPU()/2, 1), "number of mutants tested at once")
+		fs.BoolVar(&o.noProgress, "no-progress", false, "do not show progress on stderr")
 		fs.DurationVar(&o.timeout, flagTimeout, 0, "test timeout per mutant (default: derived from the baseline)")
 		fs.Func(flagMemoryLimit, "address space `size` a mutant's test binary may use, 0 for none (default 4GiB)",
 			o.setMemoryLimit)
@@ -135,15 +140,26 @@ func (o *options) setMemoryLimit(value string) error {
 	return err
 }
 
+func (o *options) setFilter(value string) error {
+	filter, err := regexp.Compile(value)
+	o.filter = filter
+	return err
+}
+
+func (o *options) addID(value string) error {
+	o.ids = append(o.ids, value)
+	return nil
+}
+
 func (o options) validate() error {
 	switch {
 	case o.base != "" && o.staged:
 		return errors.New("--base and --staged exclude each other")
-	case o.mutates() && o.workers < 1:
+	case o.command != cmdShow && o.workers < 1:
 		return fmt.Errorf("-j must be at least 1, got %d", o.workers)
 	case o.timeout < 0:
 		return fmt.Errorf("--timeout must not be negative, got %s", o.timeout)
-	case !o.mutates() && o.id == "":
+	case !o.mutates() && len(o.ids) == 0:
 		return errors.New("--id is required")
 	case !o.mutates() && len(o.patterns) > 0:
 		return fmt.Errorf("unexpected argument %q", o.patterns[0])
@@ -162,7 +178,7 @@ func (o options) withConfig(cfg config.Config) (options, error) {
 			o.mutators = cfg.Mutators
 		}
 	}
-	if cfg.Jobs > 0 && o.mutates() && !o.set[flagJobs] {
+	if cfg.Jobs > 0 && !o.set[flagJobs] {
 		o.workers = cfg.Jobs
 	}
 	if cfg.Timeout > 0 && !o.set[flagTimeout] {
@@ -177,7 +193,7 @@ func (o options) withConfig(cfg config.Config) (options, error) {
 	return o, nil
 }
 
-// runnerConfig returns how the mutants of the module at root are run; run and show have no -j and use one worker.
+// runnerConfig returns how the mutants of the module at root are run.
 func (o options) runnerConfig(inv invocation, root string) runner.Config {
 	return runner.Config{
 		Root:        root,

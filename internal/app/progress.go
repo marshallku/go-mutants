@@ -4,22 +4,34 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
 
-const clearLine = "\r\x1b[K"
+const (
+	clearLine = "\r\x1b[K"
+	// heartbeatInterval is the least time between two progress lines on a stderr that is no terminal.
+	heartbeatInterval = 30 * time.Second
+)
 
-// progress keeps one "[done/total]" line up to date on a terminal.
+// progress shows how many of the mutants have a verdict: on a terminal in one "[done/total]" line that it keeps
+// up to date, elsewhere in a line of its own per verdict that comes heartbeatInterval or more after the last
+// line, so that the log of a long run shows that it goes on.
 type progress struct {
 	w           io.Writer
 	done, total int
+	terminal    bool
+	now         func() time.Time
+	// started is when the run began, shown is when the last line was written.
+	started, shown time.Time
 }
 
-// newProgress returns nil when opts turn progress off or w is not a terminal.
+// newProgress returns nil when opts turn progress off.
 func newProgress(w io.Writer, opts options, total int) *progress {
-	if opts.noProgress || !isTerminal(w) {
+	if opts.noProgress {
 		return nil
 	}
-	return &progress{w: w, total: total}
+	start := time.Now()
+	return &progress{w: w, total: total, terminal: isTerminal(w), now: time.Now, started: start, shown: start}
 }
 
 func isTerminal(w io.Writer) bool {
@@ -33,9 +45,20 @@ func isTerminal(w io.Writer) bool {
 
 func (p *progress) step() {
 	p.done++
-	fmt.Fprintf(p.w, "\r[%d/%d]", p.done, p.total)
+	if p.terminal {
+		fmt.Fprintf(p.w, "\r[%d/%d]", p.done, p.total)
+		return
+	}
+	at := p.now()
+	if at.Sub(p.shown) < heartbeatInterval {
+		return
+	}
+	p.shown = at
+	fmt.Fprintf(p.w, "go-mutants: %d/%d mutants done, %s elapsed\n", p.done, p.total, at.Sub(p.started).Round(time.Second))
 }
 
-func (p *progress) clear() {
-	fmt.Fprint(p.w, clearLine)
+func (p *progress) finish() {
+	if p.terminal {
+		fmt.Fprint(p.w, clearLine)
+	}
 }

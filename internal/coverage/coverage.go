@@ -1,4 +1,4 @@
-// Package coverage reads Go cover profiles and reports which source ranges were never executed.
+// Package coverage reads Go cover profiles and reports which source positions were never executed.
 package coverage
 
 import (
@@ -63,13 +63,13 @@ func Parse(r io.Reader, modulePath string) (*Profile, error) {
 	return profile, nil
 }
 
-// Unexecuted reports whether the range [start, end) of the module-relative, slash-separated file lies within at
-// least one coverage block and no block it lies within executed. A range that no single block holds, such as one
-// outside every function or one that reaches past the end of its block, reports false.
-func (p *Profile) Unexecuted(file string, start, end Pos) bool {
+// Unexecuted reports whether the position at of the module-relative, slash-separated file lies within at least
+// one coverage block and no block it lies within executed. A position that no block holds, such as one outside
+// every function, reports false.
+func (p *Profile) Unexecuted(file string, at Pos) bool {
 	inside := false
 	for _, b := range p.files[file] {
-		if b.start.compare(start) > 0 || end.compare(b.end) > 0 {
+		if b.start.compare(at) > 0 || at.compare(b.end) >= 0 {
 			continue
 		}
 		if b.executed {

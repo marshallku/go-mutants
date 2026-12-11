@@ -89,7 +89,12 @@ func Apply(src []byte, edits []Edit) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return splice(src, span{0, len(src)}, sorted), nil
+	return Splice(src, sorted), nil
+}
+
+// Splice returns src with the edits applied that Sorted returned for it.
+func Splice(src []byte, sorted []Edit) []byte {
+	return splice(src, span{0, len(src)}, sorted)
 }
 
 type span struct{ start, end int }

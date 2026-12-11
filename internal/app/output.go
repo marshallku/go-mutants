@@ -27,7 +27,11 @@ func writeStdout(inv invocation, opts options, run report.Run) error {
 		if opts.json {
 			info = inv.stderr
 		}
-		fmt.Fprintf(info, "go-mutants: nothing to mutate (%d candidates discarded by the pre-filter)\n", run.Discarded)
+		note := ""
+		if run.Discarded > 0 {
+			note = fmt.Sprintf(" (%s discarded by the pre-filter)", report.Candidates(run.Discarded))
+		}
+		fmt.Fprintf(info, "go-mutants: nothing to mutate%s\n", note)
 		return nil
 	}
 	if !opts.json {
@@ -38,7 +42,9 @@ func writeStdout(inv invocation, opts options, run report.Run) error {
 			fmt.Fprintf(inv.stderr, "go-mutants: %s: %s\n", r.Mutant.ID, r.Detail)
 		}
 	}
-	fmt.Fprintf(inv.stderr, "go-mutants: pre-filter discarded %d candidates\n", run.Discarded)
+	if run.Discarded > 0 {
+		fmt.Fprintf(inv.stderr, "go-mutants: pre-filter discarded %s\n", report.Candidates(run.Discarded))
+	}
 	if len(run.FilterDisabled) > 0 {
 		fmt.Fprintf(inv.stderr, "go-mutants: pre-filter disabled for: %s\n", strings.Join(run.FilterDisabled, ", "))
 	}
@@ -53,7 +59,7 @@ func writeReportFiles(inv invocation, opts options, run report.Run) error {
 		{opts.reportHTML, htmlreport.WriteHTML},
 		{opts.reportJSON, htmlreport.WriteSchemaJSON},
 	}
-	in := htmlreport.Input{Results: run.Results, Sources: map[string][]byte{}}
+	in := htmlreport.Input{Results: run.Results, Sources: map[string][]byte{}, OutputIsGap: run.OutputIsGap}
 	for _, r := range run.Results {
 		in.Sources[r.Mutant.File] = run.Sources[r.Mutant.Abs]
 	}

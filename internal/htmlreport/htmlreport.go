@@ -15,14 +15,8 @@ type Input struct {
 	Results []mutant.Result
 	// Sources holds the original content of every mutated file by module-relative path, the key Mutant.File uses.
 	Sources map[string][]byte
-}
-
-func isGap(r mutant.Result) bool {
-	return r.Status == mutant.StatusNotCovered || r.Status == mutant.StatusLived && r.Mutant.Hint == ""
-}
-
-func isOutputSurvivor(r mutant.Result) bool {
-	return r.Status == mutant.StatusLived && r.Mutant.Hint == mutant.HintOutput
+	// OutputIsGap makes a survivor that only drops output count as a gap.
+	OutputIsGap bool
 }
 
 func sortedResults(results []mutant.Result) []mutant.Result {

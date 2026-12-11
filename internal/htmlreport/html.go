@@ -85,12 +85,10 @@ func WriteHTML(w io.Writer, in Input) error {
 	if err != nil {
 		return err
 	}
-	var out strings.Builder
-	if err := pageTemplate.Execute(&out, view); err != nil {
+	if err := pageTemplate.Execute(w, view); err != nil {
 		return fmt.Errorf("htmlreport: %w", err)
 	}
-	_, err = io.WriteString(w, out.String())
-	return err
+	return nil
 }
 
 func newPageView(in Input) (pageView, error) {
@@ -98,7 +96,7 @@ func newPageView(in Input) (pageView, error) {
 	view := pageView{Total: len(results), Counts: countStatuses(results)}
 	views := make(map[string]mutantView, len(results))
 	for i, group := range byFile(results) {
-		file, err := newFileView(fmt.Sprintf("f%d", i+1), group, in.Sources, len(views))
+		file, err := newFileView(fmt.Sprintf("f%d", i+1), group, in, len(views))
 		if err != nil {
 			return pageView{}, err
 		}
@@ -107,23 +105,23 @@ func newPageView(in Input) (pageView, error) {
 		}
 		view.Files = append(view.Files, file)
 	}
-	view.Sections = survivorSections(results, views)
+	view.Sections = survivorSections(results, views, in.OutputIsGap)
 	return view, nil
 }
 
-func survivorSections(results []mutant.Result, views map[string]mutantView) []sectionView {
+func survivorSections(results []mutant.Result, views map[string]mutantView, outputIsGap bool) []sectionView {
 	candidates := []struct {
 		section sectionView
-		keep    func(mutant.Result) bool
+		class   mutant.Class
 	}{
-		{sectionView{ID: "gaps", Title: "Gaps", Note: "Survived with no hint, or never run because no test covers the line."}, isGap},
-		{sectionView{ID: "output", Title: "Output not verified", Note: "Survived after dropping a call that only writes output."}, isOutputSurvivor},
-		{sectionView{ID: "errors", Title: "Could not be judged", Note: "The run failed before a verdict."}, isError},
+		{sectionView{ID: "gaps", Title: "Gaps", Note: "Survived, or never run because no test executes the code."}, mutant.ClassGap},
+		{sectionView{ID: "output", Title: "Output not verified", Note: "Only changes what is printed or logged: survived, or never run because no test executes the code."}, mutant.ClassOutput},
+		{sectionView{ID: "errors", Title: "Could not be judged", Note: "The run failed before a verdict."}, mutant.ClassUnjudged},
 	}
 	var sections []sectionView
 	for _, c := range candidates {
 		for _, r := range results {
-			if c.keep(r) {
+			if r.Class(outputIsGap) == c.class {
 				c.section.Mutants = append(c.section.Mutants, views[r.Mutant.ID])
 			}
 		}
@@ -132,10 +130,6 @@ func survivorSections(results []mutant.Result, views map[string]mutantView) []se
 		}
 	}
 	return sections
-}
-
-func isError(r mutant.Result) bool {
-	return r.Status == mutant.StatusError
 }
 
 func countStatuses(results []mutant.Result) []statusCount {
@@ -176,9 +170,9 @@ func statusClass(s mutant.Status) string {
 	return "s-" + strings.ReplaceAll(strings.ToLower(string(s)), "_", "-")
 }
 
-func newFileView(anchor string, results []mutant.Result, sources map[string][]byte, firstIndex int) (fileView, error) {
+func newFileView(anchor string, results []mutant.Result, in Input, firstIndex int) (fileView, error) {
 	path := results[0].Mutant.File
-	src, err := sourceOf(sources, path)
+	src, err := sourceOf(in.Sources, path)
 	if err != nil {
 		return fileView{}, err
 	}
@@ -189,7 +183,8 @@ func newFileView(anchor string, results []mutant.Result, sources map[string][]by
 			return fileView{}, err
 		}
 		file.Mutants = append(file.Mutants, m)
-		if isGap(r) || isOutputSurvivor(r) {
+		switch r.Class(in.OutputIsGap) {
+		case mutant.ClassGap, mutant.ClassOutput:
 			file.Survivors++
 		}
 		markLine(file.Lines, r, m.Anchor)

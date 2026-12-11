@@ -36,13 +36,13 @@ func (p *pass) isCancelFunc(expr ast.Expr) bool {
 // startsGoroutine reports a go statement anywhere in the outermost function around stack's innermost node,
 // function literals included.
 func startsGoroutine(stack []ast.Node) bool {
-	for _, ancestor := range stack {
-		switch ancestor.(type) {
+	// A defer statement always lies in a function, so the search ends before the stack does.
+	for i := 0; ; i++ {
+		switch stack[i].(type) {
 		case *ast.FuncDecl, *ast.FuncLit:
-			return containsGo(ancestor)
+			return containsGo(stack[i])
 		}
 	}
-	return false
 }
 
 func containsGo(root ast.Node) bool {

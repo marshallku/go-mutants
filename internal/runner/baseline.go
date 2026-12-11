@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ type Baseline struct {
 // RunBaseline runs the tests of the suite once without any mutant and returns the outcome per import path. A
 // failing test, a build failure, a go command that cannot run and a run past the deadline are errors; a package
 // without test files is not, and no test runs for it.
-func RunBaseline(ctx context.Context, s Suite) (map[string]Baseline, error) {
+func RunBaseline(ctx context.Context, s Suite) (_ map[string]Baseline, err error) {
 	tested, err := packagesWithTests(ctx, s)
 	if err != nil {
 		return nil, fmt.Errorf("baseline: %w", err)
@@ -56,9 +57,16 @@ func RunBaseline(ctx context.Context, s Suite) (map[string]Baseline, error) {
 	if len(tested) == 0 {
 		return baselines, nil
 	}
+	testTemp, err := os.MkdirTemp(s.TempDir, tempPattern)
+	if err != nil {
+		return nil, fmt.Errorf("baseline: %w", err)
+	}
+	defer func() {
+		err = errors.Join(err, removeAll(testTemp))
+	}()
 	out := goTest(ctx, invocation{
 		root:     s.Root,
-		temp:     s.TempDir,
+		temp:     testTemp,
 		args:     append(s.coverArgs(), tested...),
 		packages: tested,
 		deadline: baselineDeadline,

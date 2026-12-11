@@ -12,8 +12,12 @@ import (
 // LimitCommand is the hidden subcommand that `go test -exec` runs in place of each mutant's test binary.
 const LimitCommand = "__exec-with-memory-limit"
 
-// limitFailure starts the line ExecLimited leaves in the test output when it could not start the test binary.
-const limitFailure = "cannot run the test binary under the memory limit: "
+const (
+	toolPrefix = "go-mutants: "
+	// limitFailureLine starts the line ExecLimited leaves in the test output when it could not start the test
+	// binary; the mutant's ERROR quotes the line without the tool's name.
+	limitFailureLine = toolPrefix + "cannot run the test binary under the memory limit: "
+)
 
 // limitArgs counts the limit and the test binary that precede the test binary's own arguments.
 const limitArgs = 2
@@ -22,7 +26,7 @@ const limitArgs = 2
 // address space of the process and replaces it with the test binary, so it returns, with the exit code, only
 // when that failed; the reason is then on stderr in the form the mutant run reports as an ERROR.
 func ExecLimited(args []string, stderr io.Writer) int {
-	fmt.Fprintf(stderr, "go-mutants: %s%v\n", limitFailure, execLimited(args))
+	fmt.Fprintf(stderr, "%s%v\n", limitFailureLine, execLimited(args))
 	return 1
 }
 
@@ -62,14 +66,4 @@ func quoteExecField(field string) (string, error) {
 		return `"` + field + `"`, nil
 	}
 	return "", fmt.Errorf("go test -exec cannot take the path %s, which holds both kinds of quotes", field)
-}
-
-// limitFailureIn returns the line ExecLimited wrote into a test binary's output, if any.
-func limitFailureIn(output string) (string, bool) {
-	_, rest, found := strings.Cut(output, limitFailure)
-	if !found {
-		return "", false
-	}
-	reason, _, _ := strings.Cut(rest, "\n")
-	return limitFailure + reason, true
 }

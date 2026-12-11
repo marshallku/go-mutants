@@ -2,6 +2,8 @@ package app
 
 import (
 	"cmp"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,7 +41,7 @@ func TestRunByID(t *testing.T) {
 		},
 		{
 			name:     "killed",
-			args:     []string{"run", "--id", caught},
+			args:     []string{"run", "-j", "1", "--id", caught},
 			wantCode: report.ExitClean,
 			want:     map[string]verdict{caught: killed},
 		},
@@ -59,6 +61,52 @@ func TestRunByID(t *testing.T) {
 			writePatches(t, dir, nameFromSKU, swapped)
 			runJSON(t, dir, tt.args...).check(t, tt.wantCode, tt.want)
 		})
+	}
+}
+
+// countRuns makes every run of the test binary of stock add a line to runs.log in the package directory.
+const countRuns = `package stock
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	log, err := os.OpenFile("runs.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := log.WriteString("run\n"); err != nil {
+		panic(err)
+	}
+	log.Close()
+	os.Exit(m.Run())
+}
+`
+
+func TestRunSeveralIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		survivor = "stock/stock.go:Store.Add:FIELD_DROP:2"
+		caught   = "stock/stock.go:Store.Add:FIELD_DROP:1"
+	)
+	dir := t.TempDir()
+	copyFixture(t, "inventory", dir)
+	addFiles(t, dir, map[string]string{"stock/runs_test.go": countRuns})
+
+	got := runJSON(t, dir, "run", "--id", survivor, "--id", caught, "--id", survivor, "-j", "2")
+
+	got.check(t, report.ExitGaps, map[string]verdict{survivor: lived, caught: killed})
+	if !strings.HasPrefix(got.stdout, `{"id":"`+caught+`"`) {
+		t.Errorf("stdout:\n%s\nwant one report, sorted as that of the other subcommands, with %s first", got.stdout, caught)
+	}
+	runs, err := os.ReadFile(filepath.Join(dir, "stock", "runs.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(runs), "\n"); got != 3 {
+		t.Errorf("the test binary ran %d times, want 3: one baseline and each of the two mutants once", got)
 	}
 }
 
@@ -125,11 +173,20 @@ func TestShow(t *testing.T) {
 	dir := t.TempDir()
 	copyFixture(t, "inventory", dir)
 	var stdout, stderr strings.Builder
-	args := []string{"show", "--id", "stock/labels.go:Label:RETURN_ZERO:1"}
+	args := []string{
+		"show",
+		"--id", "stock/stock.go:Store.Add:FIELD_DROP:2",
+		"--id", "cmd/stockctl/main.go:main:CALL_DROP:1",
+		"--id", "stock/labels.go:Label:RETURN_ZERO:1",
+	}
 	code := run(t.Context(), invocation{dir: dir, args: args, stdout: &stdout, stderr: &stderr})
 
-	// The pre-filter's blank use of label in the if body is part of the mutant.
-	want := "--- a/stock/labels.go\n+++ b/stock/labels.go\n@@ -11 +11,2 @@\n-\t\treturn label\n+\t\t_ = label\n+\t\treturn \"\"\n"
+	// The diffs come in the order of the IDs, whatever package each is in. The pre-filter's blank use of label
+	// in the if body is part of the last mutant.
+	want := "--- a/stock/stock.go\n+++ b/stock/stock.go\n@@ -29 +29 @@\n-" + addRow +
+		"+\ts.items[sku] = &Item{SKU: sku, Quantity: qty}\n" +
+		"--- a/cmd/stockctl/main.go\n+++ b/cmd/stockctl/main.go\n@@ -12 +11,0 @@\n-\tstore.Add(\"bolt\", \"Hex bolt\", 12)\n" +
+		"--- a/stock/labels.go\n+++ b/stock/labels.go\n@@ -11 +11,2 @@\n-\t\treturn label\n+\t\t_ = label\n+\t\treturn \"\"\n"
 	if code != report.ExitClean || stdout.String() != want {
 		t.Errorf("exit %d, stdout:\n%s\nwant 0 and:\n%s\nstderr: %s", code, stdout.String(), want, stderr.String())
 	}
@@ -147,6 +204,11 @@ func TestByIDErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"unknown ordinal", []string{"show", "--id", "stock/stock.go:Store.Add:FIELD_DROP:9"}, "generates no such ID"},
+		{
+			name:    "unknown ID after one that exists",
+			args:    []string{"run", "--id", "stock/stock.go:Store.Add:FIELD_DROP:1", "--id", "stock/stock.go:Store.Add:FIELD_DROP:9"},
+			wantErr: "no mutant stock/stock.go:Store.Add:FIELD_DROP:9",
+		},
 		{"malformed ID", []string{"run", "--id", "stock/stock.go"}, "malformed mutant ID"},
 		{"file that is not a target", []string{"show", "--id", "stock/stock_test.go:TestAdd:CALL_DROP:1"}, "not a mutation target"},
 		{"directory that does not exist", []string{"run", "--id", "nope/x.go:F:ARITH:1"}, "nope"},

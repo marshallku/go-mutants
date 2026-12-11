@@ -184,10 +184,8 @@ func (p *pass) guardsOutput(n ast.Node, stack []ast.Node) bool {
 // nothing. That holds for operands that read the same value twice and are no floats, whose zeros compare equal
 // but differ in sign, and for a target that is no map entry, which the assignment could create.
 func (p *pass) clampsToBound(n ast.Node, stack []ast.Node) bool {
-	compared, ok := n.(*ast.BinaryExpr)
-	if !ok {
-		return false
-	}
+	// Only binary expressions hold the ordering operators, the ones COND_BOUNDARY swaps.
+	compared := n.(*ast.BinaryExpr)
 	stmt, ok := wholeConditionOf(compared, stack)
 	if !ok || stmt.Else != nil || len(stmt.Body.List) != 1 {
 		return false
@@ -204,14 +202,17 @@ func (p *pass) clampsToBound(n ast.Node, stack []ast.Node) bool {
 
 // wholeConditionOf returns the if statement whose condition is exactly expr, parentheses aside.
 func wholeConditionOf(expr ast.Expr, stack []ast.Node) (*ast.IfStmt, bool) {
-	for _, ancestor := range slices.Backward(stack) {
-		if _, ok := ancestor.(*ast.ParenExpr); ok {
-			continue
-		}
-		stmt, ok := ancestor.(*ast.IfStmt)
-		return stmt, ok && ast.Unparen(stmt.Cond) == expr
+	// The file at the bottom of the stack ends the run of parentheses at the latest.
+	i := len(stack) - 1
+	for ; isParen(stack[i]); i-- {
 	}
-	return nil, false
+	stmt, ok := stack[i].(*ast.IfStmt)
+	return stmt, ok && ast.Unparen(stmt.Cond) == expr
+}
+
+func isParen(n ast.Node) bool {
+	_, ok := n.(*ast.ParenExpr)
+	return ok
 }
 
 func sameExpr(a, b ast.Expr) bool {
@@ -275,15 +276,15 @@ func findLoopCtrl(p *pass, n ast.Node, stack []ast.Node) (candidate, bool) {
 // leavesLoop reports whether an unlabeled break under stack ends a loop; inside a switch or select it only
 // ends that statement, where continue means something else entirely.
 func leavesLoop(stack []ast.Node) bool {
-	for _, n := range slices.Backward(stack) {
-		switch n.(type) {
+	// A break that type-checks lies in one of these statements, so the search ends before the stack does.
+	for i := len(stack) - 1; ; i-- {
+		switch stack[i].(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
 			return true
 		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
 			return false
 		}
 	}
-	return false
 }
 
 // findAssignOp turns `x op= y` into `x = y`. A shift count of another type than x cannot be assigned to it.

@@ -38,27 +38,21 @@ type Run struct {
 func ExitCode(run Run) int {
 	code := ExitClean
 	for _, r := range run.Results {
-		if r.Status == mutant.StatusError {
+		switch r.Class(run.OutputIsGap) {
+		case mutant.ClassUnjudged:
 			return ExitUnmeasurable
-		}
-		if run.isGap(r) {
+		case mutant.ClassGap:
 			code = ExitGaps
 		}
 	}
 	return code
 }
 
-// isGap reports a survivor that the tests should have caught. A survivor that only drops output is one only
-// when the run says so.
-func (run Run) isGap(r mutant.Result) bool {
-	if r.Status == mutant.StatusNotCovered {
-		return true
+func Candidates(n int) string {
+	if n == 1 {
+		return "1 candidate"
 	}
-	return r.Status == mutant.StatusLived && (r.Mutant.Hint == "" || run.OutputIsGap)
-}
-
-func (run Run) isOutputSurvivor(r mutant.Result) bool {
-	return r.Status == mutant.StatusLived && r.Mutant.Hint == mutant.HintOutput && !run.OutputIsGap
+	return fmt.Sprintf("%d candidates", n)
 }
 
 type jsonResult struct {
@@ -116,6 +110,7 @@ func WriteJSON(w io.Writer, run Run) error {
 const (
 	resultIndent = "    "
 	detailIndent = "      "
+	whyLabel     = "why: "
 )
 
 var statusOrder = []mutant.Status{
@@ -130,27 +125,31 @@ var statusOrder = []mutant.Status{
 }
 
 // WriteText writes the gaps first, then the survivors that only drop output, then the mutants that could not
-// be judged, then the mutants only listed and not run, each section grouped by file and function and each
-// mutant with its ID, position, detail and diff, and ends with the count per status and the pre-filter summary.
+// be judged, then the mutants that were not run, each section grouped by file and function and each mutant with
+// its ID, position, detail, a patch's why and diff, and ends with the count per status and the pre-filter
+// summary, which leaves out a count of zero.
 func WriteText(w io.Writer, run Run) error {
 	results := sorted(run.Results)
 	sections := []struct {
 		title string
-		keep  func(mutant.Result) bool
+		class mutant.Class
 	}{
-		{"Gaps", run.isGap},
-		{"Output not verified", run.isOutputSurvivor},
-		{"Errors", func(r mutant.Result) bool { return r.Status == mutant.StatusError }},
-		{"Pending", func(r mutant.Result) bool { return r.Status == mutant.StatusPending }},
+		{"Gaps", mutant.ClassGap},
+		{"Output not verified", mutant.ClassOutput},
+		{"Errors", mutant.ClassUnjudged},
+		{"Pending", mutant.ClassPending},
 	}
 	var out strings.Builder
 	for _, s := range sections {
-		if err := writeSection(&out, s.title, filter(results, s.keep), run.Sources); err != nil {
+		members := filter(results, func(r mutant.Result) bool { return r.Class(run.OutputIsGap) == s.class })
+		if err := writeSection(&out, s.title, members, run.Sources); err != nil {
 			return err
 		}
 	}
 	writeCounts(&out, results)
-	fmt.Fprintf(&out, "Pre-filter discarded %d candidates.\n", run.Discarded)
+	if run.Discarded > 0 {
+		fmt.Fprintf(&out, "Pre-filter discarded %s.\n", Candidates(run.Discarded))
+	}
 	if len(run.FilterDisabled) > 0 {
 		fmt.Fprintf(&out, "Pre-filter disabled for: %s\n", strings.Join(run.FilterDisabled, ", "))
 	}
@@ -201,13 +200,22 @@ func writeResult(out *strings.Builder, r mutant.Result, sources map[string][]byt
 	}
 	fmt.Fprintf(out, "%s%s  %s\n", resultIndent, r.Mutant.ID, r.Status)
 	fmt.Fprintf(out, "%s%s:%d\n", detailIndent, r.Mutant.File, r.Mutant.Line)
-	if r.Detail != "" {
-		fmt.Fprintf(out, "%s%s\n", detailIndent, strings.ReplaceAll(r.Detail, "\n", "\n"+detailIndent))
+	for _, note := range []string{r.Detail, whyOf(r.Mutant)} {
+		if note != "" {
+			fmt.Fprintf(out, "%s%s\n", detailIndent, strings.ReplaceAll(note, "\n", "\n"+detailIndent))
+		}
 	}
 	for line := range strings.Lines(diff) {
 		out.WriteString(detailIndent + line)
 	}
 	return nil
+}
+
+func whyOf(m mutant.Mutant) string {
+	if m.Why == "" {
+		return ""
+	}
+	return whyLabel + m.Why
 }
 
 func writeCounts(out *strings.Builder, results []mutant.Result) {

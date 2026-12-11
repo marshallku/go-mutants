@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -13,17 +15,21 @@ import (
 // waitDelay bounds how long Wait keeps reading the pipes after the process group was told to stop.
 const waitDelay = 5 * time.Second
 
+// ownerOnly lets the owner list, enter and change a directory.
+const ownerOnly = 0o700
+
 type invocation struct {
 	root string
-	// temp is the GOTMPDIR of the go command; "" leaves it at the system's.
+	// temp takes every temporary file of the go command and of the test binaries it runs.
 	temp string
 	args []string
 	// packages holds the import paths under test; the events of any other package are dropped.
 	packages []string
 	// deadline bounds the whole go process, build included.
 	deadline time.Duration
-	// stopDying stops the process group as soon as a test binary reports that it is dying, see packageRun.dying.
-	stopDying bool
+	// timeout is the -timeout of the test binaries. When set, the process group is stopped as soon as one of
+	// them reports that it ran into it.
+	timeout time.Duration
 }
 
 // outcome is what a finished `go test -json` process left behind. When err is set, nothing else is reliable.
@@ -38,11 +44,11 @@ type outcome struct {
 	err     error
 }
 
-// dying reports that a test binary was dying. Under invocation.stopDying the process group was then stopped,
-// which leaves the packages still running without a result and the exit code meaningless.
-func (o outcome) dying() bool {
+// timedOut reports that a test binary ran into its timeout. The process group was then stopped, which leaves
+// the packages still running without a result and the exit code meaningless.
+func (o outcome) timedOut() bool {
 	for _, run := range o.packages {
-		if run.dying() {
+		if run.timedOut {
 			return true
 		}
 	}
@@ -56,16 +62,20 @@ func goCommand(ctx context.Context, root, temp string, args ...string) *exec.Cmd
 	return cmd
 }
 
+// tempEnv names dir as the temporary directory in the way every platform's os.TempDir reads it. The GOTMPDIR
+// that the go command gets as well is where a test binary puts the directories of t.TempDir.
+func tempEnv(dir string) []string {
+	return []string{"TMPDIR=" + dir, "TMP=" + dir, "TEMP=" + dir}
+}
+
 func goTest(ctx context.Context, inv invocation) outcome {
 	runCtx, cancel := context.WithTimeout(ctx, inv.deadline)
 	defer cancel()
 	cmd := goCommand(runCtx, inv.root, inv.temp, append([]string{"test", "-json", "-count=1"}, inv.args...)...)
+	cmd.Env = append(cmd.Env, tempEnv(inv.temp)...)
 	cmd.WaitDelay = waitDelay
 	finished := stopGroupOnCancel(runCtx, cmd)
-	events := newStream(inv.packages)
-	if inv.stopDying {
-		events.stop = cancel
-	}
+	events := newStream(inv.packages, inv.timeout, cancel)
 	stdout := lineWriter{handle: events.observe}
 	var stderr tail
 	cmd.Stdout = &stdout
@@ -82,7 +92,7 @@ func goTest(ctx context.Context, inv invocation) outcome {
 		buildOutput: events.build.String(),
 		stderr:      strings.TrimSpace(stderr.String()),
 	}
-	if inv.stopDying && out.dying() {
+	if out.timedOut() {
 		return out
 	}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -102,4 +112,22 @@ func goTest(ctx context.Context, inv invocation) outcome {
 
 func elapsed(e event) time.Duration {
 	return time.Duration(e.Elapsed * float64(time.Second))
+}
+
+// removeAll removes dir with everything in it, also below the directories a stopped test left without the
+// permissions that removing their entries takes.
+func removeAll(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	unlocked := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		return os.Chmod(path, ownerOnly)
+	})
+	if err := os.RemoveAll(dir); err != nil {
+		return errors.Join(err, unlocked)
+	}
+	return nil
 }
