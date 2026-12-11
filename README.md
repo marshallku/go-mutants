@@ -18,8 +18,11 @@ tests do not check. Three things set it apart from other Go tools:
 go install github.com/marshallku/go-mutants/cmd/go-mutants@latest
 ```
 
-While the repository is private, `go install` needs `GOPRIVATE=github.com/marshallku/*` and git credentials for
-GitHub. Or install from a clone:
+Replace `@latest` with a release tag such as `@v0.1.0` to pin a version. Each release on the GitHub releases
+page also has prebuilt binaries for Linux and macOS (amd64 and arm64) as `go-mutants_<tag>_<os>_<arch>.tar.gz`,
+with a `checksums.txt`.
+
+Or install from a clone:
 
 ```sh
 git clone https://github.com/marshallku/go-mutants
@@ -27,6 +30,9 @@ cd go-mutants && go install ./cmd/go-mutants
 ```
 
 Building it needs Go 1.27.5 or later, the version in `go.mod`. `diff` mode also needs `git`.
+
+`go-mutants version` prints the installed version: the release tag for a release binary or a `go install ...@tag`,
+otherwise a pseudo-version from git, or `devel` when the build has no version information.
 
 ## Quick start
 
@@ -545,8 +551,7 @@ jobs:
 
 The job fails when a gap survives (exit 1) or when nothing could be measured (exit 2). The report files are
 written whenever the mutants ran, gaps or not, and after an interrupt. The log gets a progress line at most every
-30 seconds. While the repository is private, the install step needs the `GOPRIVATE` setup
-from [Install](#install).
+30 seconds.
 
 ## Limitations
 
@@ -597,3 +602,10 @@ from [Install](#install).
 
 Package patterns (`./...`, `./money`) follow the flags in `diff` and `all`. `go-mutants <command> -h` prints the
 flags of one command.
+
+## Releasing
+
+Add a `## vX.Y.Z` section to `CHANGELOG.md`, commit it and push `master`. Then `scripts/release.sh 0.2.0` (or
+`patch`, `minor`, `major`; `--dry-run` to only check) runs gofmt, vet and the tests and pushes the tag `v0.2.0`.
+The Release workflow builds the four Linux and macOS archives with the tag as their version, writes
+`checksums.txt`, and publishes them as a GitHub release whose notes are that changelog section.

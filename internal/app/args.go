@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	cmdDiff = "diff"
-	cmdAll  = "all"
-	cmdRun  = "run"
-	cmdShow = "show"
+	cmdDiff    = "diff"
+	cmdAll     = "all"
+	cmdRun     = "run"
+	cmdShow    = "show"
+	cmdVersion = "version"
 
 	flagMutators    = "mutators"
 	flagJobs        = "j"
@@ -36,6 +37,7 @@ const (
        go-mutants all [flags] [pkg-pattern...]
        go-mutants run --id <mutant-id>... [--patch <file.jsonl>] [flags]
        go-mutants show --id <mutant-id>... [--patch <file.jsonl>]
+       go-mutants version
 `
 )
 
@@ -73,7 +75,8 @@ func (o options) mutates() bool {
 
 // parseArgs reads the subcommand and its flags from inv.args. On a usage error it writes the reason and the usage
 // to stderr and returns errUsage. It returns flag.ErrHelp after writing the usage: for a top-level -h, --help or
-// help to stdout, for -h after a subcommand to stderr with that subcommand's flags.
+// help to stdout, for -h after a subcommand to stderr with that subcommand's flags. It also returns flag.ErrHelp
+// after writing the version to stdout for version or --version.
 func parseArgs(inv invocation) (options, error) {
 	args, stderr := inv.args, inv.stderr
 	if len(args) == 0 {
@@ -84,6 +87,12 @@ func parseArgs(inv invocation) (options, error) {
 	case cmdDiff, cmdAll, cmdRun, cmdShow:
 	case "-h", "--help", "help":
 		writeUsage(inv.stdout, nil)
+		return options{}, flag.ErrHelp
+	case cmdVersion, "--version":
+		if len(args) > 1 {
+			return options{}, usageError(stderr, nil, fmt.Errorf("unexpected argument %q", args[1]))
+		}
+		fmt.Fprintf(inv.stdout, "go-mutants %s\n", currentVersion())
 		return options{}, flag.ErrHelp
 	default:
 		return options{}, usageError(stderr, nil, fmt.Errorf("unknown subcommand %q", opts.command))

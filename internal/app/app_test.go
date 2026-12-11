@@ -734,17 +734,30 @@ func TestTopLevelUsage(t *testing.T) {
 		toStdout bool
 		// reason is what the usage stream must say besides the usage.
 		reason string
+		// version makes stdout one "go-mutants <version>" line instead of the usage.
+		version bool
 	}{
-		{"no arguments", nil, report.ExitUnmeasurable, false, "missing subcommand"},
-		{"-h", []string{"-h"}, report.ExitClean, true, ""},
-		{"--help", []string{"--help"}, report.ExitClean, true, ""},
-		{"help", []string{"help"}, report.ExitClean, true, ""},
+		{"no arguments", nil, report.ExitUnmeasurable, false, "missing subcommand", false},
+		{"-h", []string{"-h"}, report.ExitClean, true, "", false},
+		{"--help", []string{"--help"}, report.ExitClean, true, "", false},
+		{"help", []string{"help"}, report.ExitClean, true, "", false},
+		{"version", []string{"version"}, report.ExitClean, true, "", true},
+		{"--version", []string{"--version"}, report.ExitClean, true, "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr strings.Builder
 			code := Run(tt.args, &stdout, &stderr)
+			if tt.version {
+				version, ok := strings.CutPrefix(stdout.String(), "go-mutants ")
+				if code != tt.wantCode || stderr.Len() > 0 || !ok || strings.Count(version, "\n") != 1 ||
+					!strings.HasSuffix(version, "\n") || strings.TrimSpace(version) == "" {
+					t.Errorf("exit %d, stdout %q, stderr %q; want %d and one \"go-mutants <version>\" line on stdout",
+						code, stdout.String(), stderr.String(), tt.wantCode)
+				}
+				return
+			}
 			usage, other := stderr.String(), stdout.String()
 			if tt.toStdout {
 				usage, other = other, usage
@@ -773,6 +786,7 @@ func TestUsageErrors(t *testing.T) {
 		offending string
 	}{
 		{"unknown subcommand", []string{"mutate"}, "mutate"},
+		{"argument to version", []string{"version", "extra"}, "extra"},
 		{"unknown flag", []string{"all", "--no-such-flag"}, "no-such-flag"},
 		{"run without id", []string{"run"}, "id"},
 		{"show with pattern", []string{"show", "--id", "greet.go:Welcome:CALL_DROP:1", "./..."}, "./..."},
