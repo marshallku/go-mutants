@@ -1,4 +1,5 @@
-// Package gitdiff turns git's view of a change into the set of lines that the change added or modified.
+// Package gitdiff turns git's view of a change into the set of lines that the change added or modified, and
+// reads the status of the working tree.
 package gitdiff
 
 import (
@@ -60,6 +61,28 @@ func Staged(dir string) (*Diff, error) {
 func Indexed(dir, name string) ([]byte, error) {
 	return git(dir, "show", ":./"+name)
 }
+
+// Status maps every path below dir that git status lists, relative to the git root and untracked files
+// included, to its two-letter status, such as " M" or "??". It fails outside a git work tree.
+func Status(dir string) (map[string]string, error) {
+	// Without optional locks git leaves the index alone, which may be in use by the user's own git commands.
+	out, err := git(dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+		"--no-renames", "--", ".")
+	if err != nil {
+		return nil, err
+	}
+	status := map[string]string{}
+	for _, entry := range names(out) {
+		if len(entry) <= statusWidth+1 || entry[statusWidth] != ' ' {
+			return nil, fmt.Errorf("git status: malformed entry %q", entry)
+		}
+		status[entry[statusWidth+1:]] = entry[:statusWidth]
+	}
+	return status, nil
+}
+
+// statusWidth is the length of the XY status that opens every entry of git status --porcelain=v1.
+const statusWidth = 2
 
 // names splits the NUL-terminated paths that git prints with -z.
 func names(out []byte) []string {

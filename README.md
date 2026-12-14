@@ -7,8 +7,10 @@ tests do not check. Three things set it apart from other Go tools:
 - **Statement- and field-level mutants as well as token mutants.** Besides swapping operators, it deletes calls,
   `defer`s and `append`s, drops fields from struct literals, disables `if err != nil` branches, returns zero
   values and detaches contexts. Token swaps miss these gaps.
-- **It never touches your working tree.** Every mutant is built and tested with `go test -overlay`, so nothing
-  needs restoring. An interrupted run leaves your files as they were.
+- **It never writes a mutant to your working tree.** Every mutant is built and tested with `go test -overlay`,
+  so the tool itself changes none of your source files and has nothing to restore, also after an interrupt. Your tests still run in
+  their package directories, and what a test writes there under a mutant is its own doing (see
+  [Limitations](#limitations)).
 - **It reports survivors, sorted, instead of a score.** Survivors are grouped by file and function, split into
   real gaps and "output not verified", and the exit code says whether there is a gap.
 
@@ -480,7 +482,8 @@ seconds to minutes once per run. For a few mutants, `--cache-limit 0` is faster.
 
 A run killed without a chance to clean up (`kill -9`, a crash) leaves its cache behind; the next run with a
 cache limit removes it. On Linux, macOS and the BSDs every run holds a lock on its cache, so a cache that
-another live run uses is never removed. Elsewhere, leftover caches stay until you remove them.
+another live run uses is never removed. There, the file `go-mutants/lock` below your user cache directory,
+the lock that guards the caches, stays between runs. Elsewhere, leftover caches stay until you remove them.
 
 **Interrupts.** On Ctrl-C or SIGTERM, go-mutants stops the running `go test` processes and still writes the
 results so far, on stdout and to the report files. Mutants without a verdict are listed as `PENDING`; a
@@ -637,6 +640,18 @@ written whenever the mutants ran, gaps or not, and after an interrupt. The log g
 - **The empty home is not a sandbox.** It only redirects what programs find through `HOME`, the XDG variables
   and their Windows counterparts. `os/user.Current()` still returns your real home directory, absolute paths
   stay writable, and the tests of one `go test` call share one home.
+- **Tests can still change the working tree.** Tests run in their package directory, so a mutant can make a
+  test create, change or delete files there. In a git work tree go-mutants compares `git status` of the module
+  before and after the run and lists every changed entry on stderr; it does not undo them, and the exit code
+  stays the same:
+
+  ```text
+  go-mutants: warning: the working tree changed during the run (a mutant can make a test write to its package directory):
+    ?? stock/out.txt
+  ```
+
+  A second edit to a file that was already modified before the run, and changes to ignored files, are not seen;
+  edits you make yourself while it runs are reported too.
 - **The cache limit is best effort.** The cache is checked about once a minute, so it can grow past the limit
   in between, and what the baseline leaves in it is never removed, even when that alone is over the limit.
 - **IDs are positional.** An ID gives a position (the ordinal within the function), not the content of the

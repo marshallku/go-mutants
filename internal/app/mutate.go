@@ -26,7 +26,8 @@ type plan struct {
 
 // execute judges the selected mutants and reports them. A rejected patch makes the exit code ExitUnmeasurable
 // once every accepted mutant has been run and reported, and so does an interrupt, after which the mutants
-// without a verdict are reported as PENDING.
+// without a verdict are reported as PENDING. When tests ran in a git work tree, stderr lists the entries of its git
+// status that changed meanwhile; that never changes the exit code.
 func (p plan) execute(ctx context.Context, inv invocation) (int, error) {
 	run := report.Run{
 		Sources:        p.sel.sources,
@@ -34,10 +35,14 @@ func (p plan) execute(ctx context.Context, inv invocation) (int, error) {
 		FilterDisabled: p.sel.disabled,
 		OutputIsGap:    p.cfg.Output == config.OutputGap,
 	}
-	var err error
-	if run.Results, err = verdicts(ctx, inv, p); err != nil {
+	tree := p.watchTree()
+	results, err := verdicts(ctx, inv, p)
+	// The report files come after: they may lie in the work tree and are no change a test made.
+	tree.report(inv.stderr)
+	if err != nil {
 		return 0, err
 	}
+	run.Results = results
 	if p.sel.filteredOut() {
 		fmt.Fprintf(inv.stderr, "go-mutants: no mutant ID matches --filter %q\n", p.opts.filter)
 	}

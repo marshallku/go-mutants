@@ -18,6 +18,11 @@ All notable changes to go-mutants are listed here. The format follows
   disk and thousands of `ERROR` mutants in one large run. The limit is best effort. A killed run's cache is
   removed by the next run.
 - `--keep-home` and `keep_home` run the tests with your home directory, as before.
+- `diff`, `all` and `run` warn when the git working tree of the module changed during the run. Tests run in
+  their package directory, and a mutant that flips a path condition made a test write files into the source
+  directory and change a file mode. Every `git status` entry that is new, changed or gone after the run is
+  listed on stderr; nothing is undone and the exit code stays the same. The README now claims only that the
+  tool itself writes no mutant to the working tree.
 
 ### Changed
 
