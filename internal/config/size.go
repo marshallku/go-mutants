@@ -45,6 +45,22 @@ func ParseSize(text string) (Size, error) {
 	return Size(count * factor), nil
 }
 
+// binaryUnits are the units String writes, from the largest down.
+var binaryUnits = []string{"TiB", "GiB", "MiB", "KiB"}
+
+// String writes the size in the largest binary unit it reaches, with one decimal unless that is 0, such as
+// 1.5GiB, 10GiB or 512B.
+func (s Size) String() string {
+	for _, unit := range binaryUnits {
+		factor := sizeUnits[unit]
+		if int64(s) < factor {
+			continue
+		}
+		return strings.TrimSuffix(strconv.FormatFloat(float64(s)/float64(factor), 'f', 1, 64), ".0") + unit
+	}
+	return strconv.FormatInt(int64(s), 10) + "B"
+}
+
 // UnmarshalText lets a configuration give the size as a string, or as a bare integer of bytes.
 func (s *Size) UnmarshalText(text []byte) error {
 	size, err := ParseSize(string(text))

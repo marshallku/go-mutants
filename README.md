@@ -445,6 +445,43 @@ its own `go test` process, which already compiles in parallel.
 temporary directory, which is removed at the end. Files that tests create there, also those of a test stopped
 by a timeout, do not stay behind.
 
+**Home directory.** Every `go test` gets an empty home directory of its own, next to its temporary
+directory and removed with it: `HOME` and the XDG base directories (`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME`) point into it, and on Windows `USERPROFILE`, `APPDATA` and
+`LOCALAPPDATA`. A mutant that turns a path into one below the home directory (`os.UserHomeDir`,
+`os.UserConfigDir`, `~/...` built from `$HOME`) then writes into that throwaway directory, not into yours. The
+baseline runs the same way. The go command inside the tests keeps your settings: go-mutants reads `GOCACHE`,
+`GOMODCACHE`, `GOPATH` and `GOENV` once with your environment and passes them on, so what you set with
+`go env -w` (`GOFLAGS`, `GOPROXY`, `GOPRIVATE`, ...) still applies and nothing is built or downloaded again.
+Package loading runs with your environment unchanged.
+
+If your tests need your real home, for example for credentials in `~/.netrc`, pass `--keep-home` or set
+`keep_home = true`. When the baseline fails, the error ends with that hint.
+
+This isolates the paths that programs find through these variables. It is not a sandbox: `os/user.Current()`
+reads the home directory from the user database, an absolute path stays writable, and all tests of one `go
+test` call share the same home.
+
+**Build cache.** Every mutant's build lands in the Go build cache, and a build per mutant adds up: 600 to
+1,000 mutants of a large project added 8 to 21 GB. `--cache-limit <size>` gives every `go test` of the run,
+the baseline included, a private build cache in `go-mutants/` below your user cache directory (`~/.cache` on
+Linux, `~/Library/Caches` on macOS), which is removed when the run ends, also after an interrupt or an error.
+The default is `10GiB` for `all` and `0` for `diff` and `run`; `0` uses your own build cache as `go test` does.
+Package loading always uses your own cache.
+
+After the baseline, go-mutants records the files in the private cache: the standard library and dependencies,
+which every mutant build reuses. About once a minute it measures the cache; when it is over the limit, it waits
+until none of its `go test` processes is running and removes every file that was not there after the baseline.
+This is best effort: the cache can grow past the limit between two checks, and when the baseline alone leaves
+more than the limit, a warning names both sizes and the cache is trimmed back to what the baseline left.
+
+The first build into the empty private cache compiles the standard library and the dependencies, which takes
+seconds to minutes once per run. For a few mutants, `--cache-limit 0` is faster.
+
+A run killed without a chance to clean up (`kill -9`, a crash) leaves its cache behind; the next run with a
+cache limit removes it. On Linux, macOS and the BSDs every run holds a lock on its cache, so a cache that
+another live run uses is never removed. Elsewhere, leftover caches stay until you remove them.
+
 **Interrupts.** On Ctrl-C or SIGTERM, go-mutants stops the running `go test` processes and still writes the
 results so far, on stdout and to the report files. Mutants without a verdict are listed as `PENDING`; a
 `TIMED_OUT` mutant whose recheck had not finished keeps `TIMED_OUT`. stderr
@@ -467,6 +504,8 @@ jobs = 3                 # default for -j
 timeout = "20s"          # default for --timeout; must be a duration string
 memory_limit = "4GiB"    # default for --memory-limit; a string with a unit, or a whole number of bytes
 dependents = false       # default for --dependents
+keep_home = false        # default for --keep-home
+cache_limit = "10GiB"    # default for --cache-limit; without it, 10GiB for all and 0 for diff and run
 
 [[skip]]
 id = "stock/stock.go:Store.Restock:CALL_DROP:2"
@@ -595,6 +634,11 @@ written whenever the mutants ran, gaps or not, and after an interrupt. The log g
 - **Child processes.** Code that only runs in a re-executed child process (a test that runs its own binary
   again) does not show up in the cover profile, so its mutants are `NOT_COVERED`. Use `--no-coverage`.
 - **Process groups.** A tested program that starts its own process group can outlive a stopped run.
+- **The empty home is not a sandbox.** It only redirects what programs find through `HOME`, the XDG variables
+  and their Windows counterparts. `os/user.Current()` still returns your real home directory, absolute paths
+  stay writable, and the tests of one `go test` call share one home.
+- **The cache limit is best effort.** The cache is checked about once a minute, so it can grow past the limit
+  in between, and what the baseline leaves in it is never removed, even when that alone is over the limit.
 - **IDs are positional.** An ID gives a position (the ordinal within the function), not the content of the
   mutant. If you edit a function, an ID can point to a different mutant, so check your `[[skip]]` entries
   afterward. The stale-skip warning only catches IDs that disappear.
@@ -622,6 +666,8 @@ written whenever the mutants ran, gaps or not, and after an interrupt. The log g
 | `--timeout <duration>` | `diff`, `all`, `run` | from the baseline | test timeout per mutant |
 | `--memory-limit <size>` | `diff`, `all`, `run` | `4GiB` | address space limit of a mutant's test binary, `0` for none (Linux) |
 | `--dependents` | `diff`, `all`, `run` | off | also run the tests of packages that import the mutated package |
+| `--keep-home` | `diff`, `all`, `run` | off | run the tests with your home directory instead of an empty one |
+| `--cache-limit <size>` | `diff`, `all`, `run` | `10GiB` for `all`, `0` otherwise | size of a private build cache for the tests, held near it by best effort; `0` uses your own |
 | `--no-coverage` | `diff`, `all`, `run` | off | run mutants that no test executes |
 | `--no-recheck` | `diff`, `all`, `run` | off | keep the first verdict of a `TIMED_OUT` mutant instead of running it again alone at the end |
 | `--json` | `diff`, `all`, `run` | off | one JSON object per mutant on stdout |

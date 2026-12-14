@@ -20,8 +20,9 @@ const ownerOnly = 0o700
 
 type invocation struct {
 	root string
-	// temp takes every temporary file of the go command and of the test binaries it runs.
-	temp string
+	// work holds the temporary directory and the home of the go command and of the test binaries it runs.
+	work workDir
+	env  Environment
 	args []string
 	// packages holds the import paths under test; the events of any other package are dropped.
 	packages []string
@@ -71,8 +72,9 @@ func tempEnv(dir string) []string {
 func goTest(ctx context.Context, inv invocation) outcome {
 	runCtx, cancel := context.WithTimeout(ctx, inv.deadline)
 	defer cancel()
-	cmd := goCommand(runCtx, inv.root, inv.temp, append([]string{"test", "-json", "-count=1"}, inv.args...)...)
-	cmd.Env = append(cmd.Env, tempEnv(inv.temp)...)
+	cmd := exec.CommandContext(runCtx, "go", append([]string{"test", "-json", "-count=1"}, inv.args...)...)
+	cmd.Dir = inv.root
+	cmd.Env = inv.env.environ(inv.work.temp(), inv.work.home())
 	cmd.WaitDelay = waitDelay
 	finished := stopGroupOnCancel(runCtx, cmd)
 	events := newStream(inv.packages, inv.timeout, cancel)
@@ -108,6 +110,42 @@ func goTest(ctx context.Context, inv invocation) outcome {
 	}
 	out.exitCode = cmd.ProcessState.ExitCode()
 	return out
+}
+
+// workDir is the directory of one go test: its temporary directory and its home lie next to each other below it.
+type workDir string
+
+const (
+	testTempName = "tmp"
+	homeName     = "home"
+)
+
+// newWorkDir creates a work directory below parent, "" for the system's, with an empty temporary directory and
+// an empty home in it.
+func newWorkDir(parent string) (_ workDir, err error) {
+	dir, err := os.MkdirTemp(parent, tempPattern)
+	if err != nil {
+		return "", err
+	}
+	w := workDir(dir)
+	for _, sub := range []string{w.temp(), w.home()} {
+		if err := os.Mkdir(sub, ownerOnly); err != nil {
+			return "", errors.Join(err, w.remove())
+		}
+	}
+	return w, nil
+}
+
+func (w workDir) temp() string {
+	return filepath.Join(string(w), testTempName)
+}
+
+func (w workDir) home() string {
+	return filepath.Join(string(w), homeName)
+}
+
+func (w workDir) remove() error {
+	return removeAll(string(w))
 }
 
 func elapsed(e event) time.Duration {

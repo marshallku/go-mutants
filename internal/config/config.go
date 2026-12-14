@@ -58,13 +58,16 @@ type Config struct {
 	// MemoryLimit is the --memory-limit default; 0 means no limit.
 	MemoryLimit Size `toml:"memory_limit"`
 	// Dependents is the --dependents default.
-	Dependents bool   `toml:"dependents"`
+	Dependents bool `toml:"dependents"`
+	KeepHome   bool `toml:"keep_home"`
+	// CacheLimit is the --cache-limit default; nil leaves the default of the command.
+	CacheLimit *Size  `toml:"cache_limit"`
 	Skips      []Skip `toml:"skip"`
 }
 
 // Load reads FileName in the module root. Without the file it returns the defaults. A file that does not
 // parse, has an unknown key or output value, jobs below 1, a timeout that is not a positive duration string, a
-// memory limit that ParseSize rejects, a malformed exclude glob, or a skip with an empty id, an empty why or a
+// memory or cache limit that ParseSize rejects, a malformed exclude glob, or a skip with an empty id, an empty why or a
 // repeated id is an error. Mutators is not checked here: the mutator names belong to the caller.
 func Load(root string) (Config, error) {
 	cfg := Config{Output: OutputHint, MemoryLimit: DefaultMemoryLimit}

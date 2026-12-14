@@ -61,15 +61,29 @@ type tool struct {
 	exited chan error
 }
 
+// startTool starts the tool in dir on the user's build cache, with every go command keeping its work directory.
 func startTool(t *testing.T, dir string, args ...string) *tool {
+	t.Helper()
+	return start(t, launch{dir: dir, args: userCache(args), env: []string{keepWork}})
+}
+
+// launch is how a test starts the tool as a process of its own.
+type launch struct {
+	dir  string
+	args []string
+	// env is added to the test's own environment, after the TMPDIR of the tool.
+	env []string
+}
+
+func start(t *testing.T, l launch) *tool {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &tool{cmd: exec.Command(exe, args...), temp: t.TempDir(), exited: make(chan error, 1)}
-	p.cmd.Dir = dir
-	p.cmd.Env = append(os.Environ(), toolEnv+"=1", "TMPDIR="+p.temp, keepWork)
+	p := &tool{cmd: exec.Command(exe, l.args...), temp: t.TempDir(), exited: make(chan error, 1)}
+	p.cmd.Dir = l.dir
+	p.cmd.Env = append(append(os.Environ(), toolEnv+"=1", "TMPDIR="+p.temp), l.env...)
 	p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -368,7 +382,7 @@ func TestProgress(t *testing.T) {
 			copyFixture(t, "greeter", dir)
 			stderr, written := tt.stderr(t)
 			var stdout strings.Builder
-			code := run(t.Context(), invocation{dir: dir, args: tt.args, stdout: &stdout, stderr: stderr})
+			code := run(t.Context(), invocation{dir: dir, args: userCache(tt.args), stdout: &stdout, stderr: stderr})
 			if got := written(); code != report.ExitClean || got != tt.want {
 				t.Errorf("exit %d, stderr %q; want 0 and %q", code, got, tt.want)
 			}

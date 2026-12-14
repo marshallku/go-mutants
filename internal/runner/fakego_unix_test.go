@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/marshallku/go-mutants/internal/gocache"
 	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/runner"
 	"github.com/marshallku/go-mutants/internal/testmod"
@@ -637,6 +639,106 @@ func TestRunRerunsASuspectKillAlone(t *testing.T) {
 			t.Errorf("run %d of mutant %d started %s after run %d of mutant %d ended, want %s at least",
 				gap.rerun.run, gap.rerun.mutant, apart, gap.before.run, gap.before.mutant, wait)
 		}
+	}
+}
+
+// cachingGo is a go command that writes a file of its own to GOCACHE, as a build does, holds it for 10 to 90 ms,
+// so that the runs of several workers start and end apart, and then passes TestAdd. When its file is gone before
+// it ends, it fails without a result, which makes the mutant ERROR.
+const cachingGo = `own="$GOCACHE/run.$$"
+head -c 1000 /dev/zero > "$own"
+sleep 0.0$(( $$ % 9 + 1 ))
+if [ ! -f "$own" ]; then
+	echo "the build cache lost a file of this run while it ran" >&2
+	exit 3
+fi
+`
+
+func TestRunTrimsTheBuildCache(t *testing.T) {
+	const (
+		mutants = 12
+		// keepBytes is the size of the files in the cache before the run, which no trim removes.
+		keepBytes = 110
+	)
+	keep := map[string]string{"README": strings.Repeat("r", 10), filepath.Join("00", "kept-d"): strings.Repeat("k", 100)}
+	tests := []struct {
+		name    string
+		workers int
+		// limit, when above 0, bounds the cache.
+		limit int64
+		every time.Duration
+		// minLeft and maxLeft bound the number of files of mutant runs left in the cache at the end.
+		minLeft, maxLeft int
+	}{
+		{name: "no limit", workers: 4, minLeft: mutants, maxLeft: mutants},
+		{name: "a check before every run, one run at a time", workers: 1, limit: keepBytes + 1, minLeft: 1, maxLeft: 1},
+		// Only the runs that started after the last trim leave their file.
+		{name: "a check before every run, four runs at a time", workers: 4, limit: keepBytes + 1, minLeft: 1, maxLeft: 4},
+		{name: "no check within the interval", workers: 4, limit: keepBytes + 1, every: time.Hour, minLeft: mutants, maxLeft: mutants},
+	}
+	root := calcModule(t)
+	calc := sourceFile{root, "calc/calc.go", calcPkg, calcSrc}
+	var ms []mutant.Mutant
+	for i := range mutants {
+		m := calc.replacing(t, "a + b", "a - b")
+		m.ID += strconv.Itoa(i)
+		ms = append(ms, m)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeGo(t, cachingGo+printed(strings.Join(passing.events, "' '"))+"exit 0\n")
+			cache := t.TempDir()
+			for name, content := range keep {
+				path := filepath.Join(cache, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := runner.Config{
+				Root:       root,
+				TempDir:    t.TempDir(),
+				Workers:    tt.workers,
+				Timeout:    mutantTimeout,
+				Baseline:   map[string]runner.Baseline{calcPkg: {HasTests: true}},
+				Env:        runner.Environment{Settings: []string{"GOCACHE=" + cache}},
+				CacheCheck: tt.every,
+				Warn:       func(err error) { t.Error(err) },
+			}
+			if tt.limit > 0 {
+				bound, err := gocache.NewBound(cache, tt.limit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Cache = bound
+			}
+
+			for _, r := range runner.Run(t.Context(), cfg, ms) {
+				if r.Status != mutant.StatusLived {
+					t.Errorf("%s: %s (%s), want LIVED", r.Mutant.ID, r.Status, r.Detail)
+				}
+			}
+			for name, content := range keep {
+				if data, err := os.ReadFile(filepath.Join(cache, name)); err != nil || string(data) != content {
+					t.Errorf("%s holds %q (%v), want it kept as it was", name, data, err)
+				}
+			}
+			entries, err := os.ReadDir(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left := 0
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "run.") {
+					left++
+				}
+			}
+			if left < tt.minLeft || left > tt.maxLeft {
+				t.Errorf("%d files of mutant runs left in the cache, want %d to %d", left, tt.minLeft, tt.maxLeft)
+			}
+		})
 	}
 }
 

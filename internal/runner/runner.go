@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marshallku/go-mutants/internal/gocache"
 	"github.com/marshallku/go-mutants/internal/mutant"
 )
 
@@ -27,9 +28,7 @@ const (
 
 	tempPattern = "go-mutants-"
 	overlayName = "overlay.json"
-	// testTempName is the directory, below the one of a mutant run, for the temporary files of its go test.
-	testTempName = "tmp"
-	rootPattern  = "."
+	rootPattern = "."
 	// killerSeparator stands between the package pattern and the test name in KilledBy when several packages ran.
 	killerSeparator = ":"
 
@@ -77,6 +76,17 @@ type Config struct {
 	PortWait time.Duration
 	// Recheck re-runs every TIMED_OUT mutant once more, alone, after all mutants have a verdict.
 	Recheck bool
+	// Env is what every go test gets on top of the tool's own environment.
+	Env Environment
+	// Cache, when set, bounds the build cache that Env gives the go tests. At most once per CacheCheck, before a
+	// mutant runs, the cache is measured; when it is over its limit, it is trimmed once no go test of the run is
+	// going on, and none starts until that is done. Warn must be set with it.
+	Cache *gocache.Bound
+	// CacheCheck is the least time between two measures of Cache, counted from the start of Run.
+	// CacheCheckInterval is the value to use.
+	CacheCheck time.Duration
+	// Warn takes an error that belongs to no mutant, such as a failed trim of Cache; calls never overlap.
+	Warn func(error)
 }
 
 // Run tests every mutant against the tests of its own package and of the package's cfg.Dependents, in one go
@@ -103,7 +113,7 @@ type Config struct {
 // Once ctx is cancelled, every mutant without a verdict, the ones being tested included, is PENDING; a mutant
 // awaiting or in its recheck keeps TIMED_OUT.
 func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Result {
-	gate := newPortGate(cfg)
+	sched := newSchedule(cfg)
 	results := make([]mutant.Result, len(mutants))
 	rechecked := func(r mutant.Result) bool { return cfg.Recheck && r.Status == mutant.StatusTimedOut }
 	var doneMu sync.Mutex
@@ -120,7 +130,7 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 	for range max(cfg.Workers, 1) {
 		wg.Go(func() {
 			for i := range jobs {
-				results[i] = cfg.judge(ctx, gate, mutants[i])
+				results[i] = cfg.judge(ctx, sched, mutants[i])
 				if !rechecked(results[i]) {
 					done()
 				}
@@ -136,7 +146,7 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 		if !rechecked(first) {
 			continue
 		}
-		if again := cfg.judge(ctx, gate, first.Mutant); again.Status != mutant.StatusPending {
+		if again := cfg.judge(ctx, sched, first.Mutant); again.Status != mutant.StatusPending {
 			results[i] = again
 		}
 		done()
@@ -164,16 +174,16 @@ type testSet struct {
 }
 
 // judge runs m unless ctx is cancelled, and drops the verdict of a run that the cancellation cut short.
-func (c Config) judge(ctx context.Context, gate *portGate, m mutant.Mutant) mutant.Result {
+func (c Config) judge(ctx context.Context, sched schedule, m mutant.Mutant) mutant.Result {
 	if ctx.Err() == nil {
-		if result := c.run(ctx, gate, m); ctx.Err() == nil {
+		if result := c.run(ctx, sched, m); ctx.Err() == nil {
 			return result
 		}
 	}
 	return mutant.Result{Mutant: m, Status: mutant.StatusPending}
 }
 
-func (c Config) run(ctx context.Context, gate *portGate, m mutant.Mutant) mutant.Result {
+func (c Config) run(ctx context.Context, sched schedule, m mutant.Mutant) mutant.Result {
 	judges := append([]string{m.Pkg}, c.Dependents[m.Pkg]...)
 	var tested []string
 	var slowest time.Duration
@@ -207,11 +217,14 @@ func (c Config) run(ctx context.Context, gate *portGate, m mutant.Mutant) mutant
 		}
 		return v
 	}
+	sched.trim.check()
 	var v verdict
-	if gate == nil {
+	if sched.gate == nil {
+		sched.runs.RLock()
 		v = attempt()
+		sched.runs.RUnlock()
 	} else {
-		v = gate.judge(ctx, attempt)
+		v = sched.gate.judge(ctx, attempt)
 	}
 	var elapsed time.Duration
 	if !start.IsZero() {
@@ -241,19 +254,15 @@ func (c Config) limited() bool {
 }
 
 func (c Config) execute(ctx context.Context, m mutant.Mutant, set testSet) (v verdict, err error) {
-	dir, err := os.MkdirTemp(c.TempDir, tempPattern)
+	work, err := newWorkDir(c.TempDir)
 	if err != nil {
 		return verdict{}, err
 	}
 	defer func() {
-		err = errors.Join(err, removeAll(dir))
+		err = errors.Join(err, work.remove())
 	}()
-	overlay, err := writeOverlay(dir, m)
+	overlay, err := writeOverlay(string(work), m)
 	if err != nil {
-		return verdict{}, err
-	}
-	testTemp := filepath.Join(dir, testTempName)
-	if err := os.Mkdir(testTemp, ownerOnly); err != nil {
 		return verdict{}, err
 	}
 	// Without -vet=off a mutant that only vet objects to fails the build and reads as NOT_VIABLE.
@@ -267,7 +276,8 @@ func (c Config) execute(ctx context.Context, m mutant.Mutant, set testSet) (v ve
 	}
 	out := goTest(ctx, invocation{
 		root:     c.Root,
-		temp:     testTemp,
+		work:     work,
+		env:      c.Env,
 		args:     append(args, set.packages...),
 		packages: set.packages,
 		// The test binaries may run one after another.

@@ -28,10 +28,13 @@ const (
 	flagTimeout     = "timeout"
 	flagMemoryLimit = "memory-limit"
 	flagDependents  = "dependents"
+	flagKeepHome    = "keep-home"
+	flagCacheLimit  = "cache-limit"
 
 	defaultPattern  = "./..."
 	defaultBase     = "HEAD"
 	defaultMutators = "all"
+	allCacheLimit   = 10 << 30
 
 	usage = `usage: go-mutants diff [--base <ref> | --staged] [flags] [pkg-pattern...]
        go-mutants all [flags] [pkg-pattern...]
@@ -53,6 +56,7 @@ type options struct {
 	timeout     time.Duration
 	memoryLimit config.Size
 	dependents  bool
+	keepHome    bool
 	noCoverage  bool
 	noRecheck   bool
 	json        bool
@@ -61,6 +65,8 @@ type options struct {
 	reportHTML  string
 	reportJSON  string
 	noProgress  bool
+	// cacheLimit, when above 0, gives the go tests a private build cache held near this size.
+	cacheLimit config.Size
 	// ids holds the mutant IDs of run and show, in the order given.
 	ids []string
 	// filter, when set, keeps only the mutants of diff and all whose ID it matches.
@@ -140,9 +146,12 @@ func (o *options) register(fs *flag.FlagSet) {
 		fs.BoolVar(&o.noProgress, "no-progress", false, "do not show progress on stderr")
 		fs.DurationVar(&o.timeout, flagTimeout, 0, "test timeout per mutant (default: derived from the baseline)")
 		fs.Func(flagMemoryLimit, "address space `size` a mutant's test binary may use, 0 for none (default 4GiB)",
-			o.setMemoryLimit)
+			setSize(&o.memoryLimit))
+		fs.Func(flagCacheLimit, "`size` of a private build cache for the tests, 0 to use your own "+
+			"(default "+defaultCacheLimit(o.command).String()+")", setSize(&o.cacheLimit))
 		fs.BoolVar(&o.dependents, flagDependents, false,
 			"also run the tests of the module's packages that import the mutated package")
+		fs.BoolVar(&o.keepHome, flagKeepHome, false, "run the tests with your home directory instead of an empty one")
 		fs.BoolVar(&o.noCoverage, "no-coverage", false, "run every mutant, also where no test executes the mutated code")
 		fs.BoolVar(&o.noRecheck, "no-recheck", false, "do not run TIMED_OUT mutants again, alone, at the end")
 		fs.BoolVar(&o.json, "json", false, "print one JSON object per mutant")
@@ -150,10 +159,21 @@ func (o *options) register(fs *flag.FlagSet) {
 	fs.StringVar(&o.patch, "patch", "", "also read mutants from the JSON lines `file` of {file, diff, why}")
 }
 
-func (o *options) setMemoryLimit(value string) error {
-	size, err := config.ParseSize(value)
-	o.memoryLimit = size
-	return err
+func setSize(dst *config.Size) func(string) error {
+	return func(value string) error {
+		size, err := config.ParseSize(value)
+		*dst = size
+		return err
+	}
+}
+
+// defaultCacheLimit is the --cache-limit of a command without the flag or the configuration key. A run of whole
+// packages builds enough mutants to fill a disk; a diff builds few.
+func defaultCacheLimit(command string) config.Size {
+	if command == cmdAll {
+		return allCacheLimit
+	}
+	return 0
 }
 
 func (o *options) setFilter(value string) error {
@@ -206,6 +226,15 @@ func (o options) withConfig(cfg config.Config) (options, error) {
 	if !o.set[flagDependents] {
 		o.dependents = cfg.Dependents
 	}
+	if !o.set[flagKeepHome] {
+		o.keepHome = cfg.KeepHome
+	}
+	if !o.set[flagCacheLimit] {
+		o.cacheLimit = defaultCacheLimit(o.command)
+		if cfg.CacheLimit != nil {
+			o.cacheLimit = *cfg.CacheLimit
+		}
+	}
 	return o, nil
 }
 
@@ -220,6 +249,8 @@ func (o options) runnerConfig(inv invocation, root string) runner.Config {
 		PortProbe:   runner.ProbeLocalPort,
 		PortWait:    runner.LocalPortWait,
 		Recheck:     !o.noRecheck,
+		CacheCheck:  runner.CacheCheckInterval,
+		Warn:        inv.warn,
 	}
 }
 

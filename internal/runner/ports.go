@@ -65,9 +65,9 @@ func addressError(output string) bool {
 type portGate struct {
 	probe func() error
 	wait  time.Duration
-	// runs is held for reading by every first run of a mutant and for writing by the later runs of a mutant,
-	// which nothing else may overlap.
-	runs sync.RWMutex
+	// runs is the lock of schedule.runs: the gate holds it for reading in the first run of a mutant and for
+	// writing in the later ones.
+	runs *sync.RWMutex
 	mu   sync.Mutex
 	// quietUntil is when the ports that a suspect run may have used up are free again.
 	quietUntil time.Time
@@ -76,11 +76,11 @@ type portGate struct {
 }
 
 // newPortGate returns nil when cfg has no probe.
-func newPortGate(cfg Config) *portGate {
+func newPortGate(cfg Config, runs *sync.RWMutex) *portGate {
 	if cfg.PortProbe == nil {
 		return nil
 	}
-	return &portGate{probe: cfg.PortProbe, wait: cfg.PortWait}
+	return &portGate{probe: cfg.PortProbe, wait: cfg.PortWait, runs: runs}
 }
 
 // judge runs a mutant up to maxAttempts times through run: once alongside the other mutants, again on its own

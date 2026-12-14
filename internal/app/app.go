@@ -53,6 +53,11 @@ func (inv invocation) path(name string) string {
 	return filepath.Join(inv.dir, name)
 }
 
+// warn reports on stderr an error that does not stop the run.
+func (inv invocation) warn(err error) {
+	fmt.Fprintf(inv.stderr, "go-mutants: warning: %v\n", err)
+}
+
 func (inv invocation) golang() source.Go {
 	return source.Go{Dir: inv.dir, TempDir: inv.temp}
 }
@@ -99,17 +104,29 @@ func newPlan(inv invocation, opts options) (plan, error) {
 	return lookUp(inv, opts)
 }
 
+// trial is a run of the baseline and of the mutants.
+type trial struct {
+	cfg     runner.Config
+	mutants []mutant.Mutant
+	// cover, when set, finds the mutants that no baseline test executes.
+	cover *probe
+	// cache, when set, is the private build cache that cfg.Env gives every go test.
+	cache *privateCache
+}
+
 // runMutants runs the baseline of the packages that judge the mutants, their own and cfg.Dependents, and then the
-// mutants with cfg, whose Baseline it fills. With a probe the baseline also measures coverage, and cfg skips the
-// mutants the probe finds unexecuted. Every mutant that has no verdict when ctx is cancelled is PENDING, all of
-// them when that happens during the baseline.
-func runMutants(
-	ctx context.Context, cfg runner.Config, mutants []mutant.Mutant, cover *probe,
-) (_ []mutant.Result, err error) {
-	if len(mutants) == 0 {
-		return nil, nil
+// mutants with cfg, whose Baseline it fills; both with cfg.Env. With a probe the baseline also measures coverage,
+// and cfg skips the mutants the probe finds unexecuted. With a cache, the mutant runs hold it near its limit by
+// trimming it back to what the baseline left in it. Every mutant that has no verdict when ctx is cancelled is
+// PENDING, all of them when that happens during the baseline.
+func runMutants(ctx context.Context, t trial) (_ []mutant.Result, err error) {
+	cfg, mutants, cover := t.cfg, t.mutants, t.cover
+	suite := runner.Suite{
+		Root:     cfg.Root,
+		TempDir:  cfg.TempDir,
+		Env:      cfg.Env,
+		Packages: judgesOf(mutants, cfg.Dependents),
 	}
-	suite := runner.Suite{Root: cfg.Root, TempDir: cfg.TempDir, Packages: judgesOf(mutants, cfg.Dependents)}
 	if cover != nil {
 		suite.CoverProfile = filepath.Join(cfg.TempDir, coverProfileName)
 		// A dependent's tests count as executing the mutated code only when they measure the mutated packages.
@@ -121,12 +138,15 @@ func runMutants(
 		if ctx.Err() != nil {
 			return pending(mutants), nil
 		}
-		return nil, err
+		return nil, homeHint(err, cfg.Env)
 	}
 	if cover != nil && anyTested(cfg.Baseline) {
 		if cfg.Unexecuted, err = cover.unexecuted(suite.CoverProfile); err != nil {
 			return nil, err
 		}
+	}
+	if cfg.Cache, err = t.cache.bound(); err != nil {
+		return nil, err
 	}
 	return runner.Run(ctx, cfg, mutants), nil
 }

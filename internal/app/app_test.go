@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -247,12 +248,23 @@ type extra struct {
 	ElapsedMs int64
 }
 
+// userCache returns args, a command line, with --cache-limit 0 after a diff, all or run that sets no cache limit.
+// A private build cache starts empty, and the first build into it compiles the standard library; only the tests
+// of the cache limit pay for that.
+func userCache(args []string) []string {
+	if len(args) == 0 || !slices.Contains([]string{cmdDiff, cmdAll, cmdRun}, args[0]) ||
+		slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, "-"+flagCacheLimit) }) {
+		return args
+	}
+	return append([]string{args[0], "--" + flagCacheLimit, "0"}, args[1:]...)
+}
+
 // runJSON runs the tool with --json from dir and collects the verdict of every reported mutant.
 func runJSON(t *testing.T, dir string, args ...string) outcome {
 	t.Helper()
 	var stdout, stderr strings.Builder
 	args = append(args[:1:1], append([]string{"--json"}, args[1:]...)...)
-	code := run(t.Context(), invocation{dir: dir, args: args, stdout: &stdout, stderr: &stderr})
+	code := run(t.Context(), invocation{dir: dir, args: userCache(args), stdout: &stdout, stderr: &stderr})
 	return readOutcome(t, code, stdout.String(), stderr.String())
 }
 
@@ -378,15 +390,29 @@ func TestAll(t *testing.T) {
 }
 
 func TestFailingBaseline(t *testing.T) {
-	for _, args := range [][]string{{"all"}, {"run", "--id", "ledger.go:Balance:ARITH:1"}} {
-		t.Run(args[0], func(t *testing.T) {
+	const homeHint = "use --keep-home or keep_home = true in .go-mutants.toml\n"
+	tests := []struct {
+		name string
+		args []string
+		// hinted says whether stderr ends with the hint that the tests ran with an empty home.
+		hinted bool
+	}{
+		{name: "all", args: []string{"all"}, hinted: true},
+		{name: "run", args: []string{"run", "--id", "ledger.go:Balance:ARITH:1"}, hinted: true},
+		{name: "all with the home kept", args: []string{"all", "--keep-home"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			copyFixture(t, "ledger", dir)
-			got := runJSON(t, dir, args...)
+			got := runJSON(t, dir, tt.args...)
 			if got.code != report.ExitUnmeasurable || got.stdout != "" || !strings.Contains(got.stderr, "Balance = 70, want 60") {
 				t.Errorf("exit %d, stdout %q, stderr %q; want 2, no results and the failing test on stderr",
 					got.code, got.stdout, got.stderr)
+			}
+			if hinted := strings.HasSuffix(got.stderr, homeHint); hinted != tt.hinted {
+				t.Errorf("stderr ends with the hint to keep the home: %t, want %t\n%s", hinted, tt.hinted, got.stderr)
 			}
 		})
 	}

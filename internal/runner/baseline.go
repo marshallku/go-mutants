@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +21,9 @@ type Suite struct {
 	Root string
 	// TempDir is where the go command keeps its work directories; the caller removes it. "" is the system's.
 	TempDir string
+	// Env is what the go test gets on top of the tool's own environment; the go list that finds the packages
+	// with tests runs in the tool's own.
+	Env Environment
 	// Packages holds import paths of packages in the module.
 	Packages []string
 	// CoverProfile, when set, is the file that receives the cover profile of the packages that have tests.
@@ -57,16 +59,17 @@ func RunBaseline(ctx context.Context, s Suite) (_ map[string]Baseline, err error
 	if len(tested) == 0 {
 		return baselines, nil
 	}
-	testTemp, err := os.MkdirTemp(s.TempDir, tempPattern)
+	work, err := newWorkDir(s.TempDir)
 	if err != nil {
 		return nil, fmt.Errorf("baseline: %w", err)
 	}
 	defer func() {
-		err = errors.Join(err, removeAll(testTemp))
+		err = errors.Join(err, work.remove())
 	}()
 	out := goTest(ctx, invocation{
 		root:     s.Root,
-		temp:     testTemp,
+		work:     work,
+		env:      s.Env,
 		args:     append(s.coverArgs(), tested...),
 		packages: tested,
 		deadline: baselineDeadline,

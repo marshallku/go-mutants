@@ -12,8 +12,25 @@ All notable changes to go-mutants are listed here. The format follows
   the `statusReason` in `--report-json` and a Failure entry in `--report-html`. It shows why the test failed,
   so a test that failed for a reason unrelated to the mutant can be told apart.
 - `--no-recheck` keeps the first verdict of a `TIMED_OUT` mutant.
+- `--cache-limit <size>` and `cache_limit` give the tests a private build cache, removed at the end of the run,
+  that is trimmed back to what the baseline left in it whenever a check about once a minute finds it over the
+  limit. Each mutant build used to land in your build cache: 8 to 21 GB per 600 to 1,000 mutants, a full
+  disk and thousands of `ERROR` mutants in one large run. The limit is best effort. A killed run's cache is
+  removed by the next run.
+- `--keep-home` and `keep_home` run the tests with your home directory, as before.
 
 ### Changed
+
+- **The tests run with an empty home directory.** Every `go test`, the baseline included, gets an empty
+  `HOME` of its own, with the XDG base directories (on Windows `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`)
+  below it, so a mutant that turns a path into one below the home directory no longer writes into yours; one
+  overwrote files in a real `~/.claude/skills`. The go command keeps your `GOCACHE`, `GOMODCACHE`, `GOPATH`
+  and `GOENV`. Tests that need your real home fail the baseline, with a hint: pass `--keep-home` or set
+  `keep_home = true` in `.go-mutants.toml`. This is not a sandbox: `os/user.Current()` and absolute paths
+  still reach your files.
+- `all` uses a private build cache of at most about 10 GiB by default; its first build compiles the standard
+  library and the dependencies again. `--cache-limit 0` uses your own cache as before. `diff` and `run` keep
+  using yours unless you set a limit.
 
 - Every `TIMED_OUT` mutant runs once more at the end, alone, and the second verdict counts. On a loaded machine
   a survivor often runs past its timeout once; a later rerun of 62 such mutants gave 13 `LIVED`.

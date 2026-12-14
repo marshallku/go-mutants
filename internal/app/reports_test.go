@@ -59,7 +59,7 @@ func loggedError(reason string) string {
 func runText(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
-	code := run(t.Context(), invocation{dir: dir, args: args, stdout: &stdout, stderr: &stderr})
+	code := run(t.Context(), invocation{dir: dir, args: userCache(args), stdout: &stdout, stderr: &stderr})
 	return code, stdout.String(), stderr.String()
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/marshallku/go-mutants/internal/config"
@@ -125,18 +126,30 @@ func loadPatches(inv invocation, file string, rules patch.Rules) ([]mutant.Mutan
 
 // verdicts returns the results of the selected mutants: PENDING for a list, otherwise the verdict of a run,
 // followed by the suppressed ones.
-func verdicts(ctx context.Context, inv invocation, p plan) ([]mutant.Result, error) {
+func verdicts(ctx context.Context, inv invocation, p plan) (_ []mutant.Result, err error) {
 	opts, sel := p.opts, p.sel
 	if opts.list {
 		return append(pending(sel.mutants), sel.skipped...), nil
 	}
-	cfg := opts.runnerConfig(inv, sel.root)
-	cfg.Dependents = p.dependents
+	if len(sel.mutants) == 0 {
+		return sel.skipped, nil
+	}
+	t := trial{cfg: opts.runnerConfig(inv, sel.root), mutants: sel.mutants, cover: opts.coverage(sel.cover)}
+	t.cfg.Dependents = p.dependents
+	if t.cfg.Env, t.cache, err = opts.environment(ctx, inv, sel.root); err != nil {
+		if ctx.Err() != nil {
+			return append(pending(sel.mutants), sel.skipped...), nil
+		}
+		return nil, err
+	}
+	defer func() {
+		err = errors.Join(err, t.cache.close())
+	}()
 	if shown := newProgress(inv.stderr, opts, len(sel.mutants)); shown != nil {
-		cfg.Done = shown.step
+		t.cfg.Done = shown.step
 		defer shown.finish()
 	}
-	results, err := runMutants(ctx, cfg, sel.mutants, opts.coverage(sel.cover))
+	results, err := runMutants(ctx, t)
 	if err != nil {
 		return nil, err
 	}
