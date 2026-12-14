@@ -320,16 +320,19 @@ func TestAll(t *testing.T) {
 		want     map[string]verdict
 	}{
 		{
-			name:     "every kind",
-			fixture:  "inventory",
-			args:     []string{"all", "-j", "4", "--timeout", shortTimeout},
+			name:    "every kind",
+			fixture: "inventory",
+			// A recheck of the mutants that hang would only cost another timeout each.
+			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--no-recheck"},
 			wantCode: report.ExitGaps,
 			want:     inventoryVerdicts,
 		},
 		{
-			name:     "selected kinds keep their IDs",
-			fixture:  "inventory",
-			args:     []string{"all", "-j", "4", "--timeout", shortTimeout, "--mutators", "return-flip,field-drop"},
+			name:    "selected kinds keep their IDs",
+			fixture: "inventory",
+			args: []string{
+				"all", "-j", "4", "--timeout", shortTimeout, "--no-recheck", "--mutators", "return-flip,field-drop",
+			},
 			wantCode: report.ExitGaps,
 			want:     pick(inventoryVerdicts, ofKinds("RETURN_BOOL_FLIP", "FIELD_DROP")),
 		},

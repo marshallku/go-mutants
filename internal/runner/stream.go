@@ -74,6 +74,8 @@ type packageRun struct {
 	// timedOut reports that line, no sooner after the start than the timeout allows it.
 	timedOut bool
 	death    death
+	// addressError reports output with the error of a connect that found no local port.
+	addressError bool
 	// midLine reports that the output so far ends inside a line.
 	midLine bool
 	output  tail
@@ -103,6 +105,7 @@ func (r *packageRun) observe(e event) {
 	case e.Action == actionOutput:
 		r.scan(e)
 		r.track(e)
+		r.addressError = r.addressError || addressError(e.Output)
 	case e.Test != "":
 		r.ranTest = true
 		r.death = death{}

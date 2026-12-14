@@ -11,6 +11,23 @@ All notable changes to go-mutants are listed here. The format follows
 - A `KILLED` mutant carries the end of what its failing test printed, up to 2 KiB: `failure` in `--json`,
   the `statusReason` in `--report-json` and a Failure entry in `--report-html`. It shows why the test failed,
   so a test that failed for a reason unrelated to the mutant can be told apart.
+- `--no-recheck` keeps the first verdict of a `TIMED_OUT` mutant.
+
+### Changed
+
+- Every `TIMED_OUT` mutant runs once more at the end, alone, and the second verdict counts. On a loaded machine
+  a survivor often runs past its timeout once; a later rerun of 62 such mutants gave 13 `LIVED`.
+
+### Fixed
+
+- A test that failed because the local ports ran out no longer kills the mutant. Tests that open many
+  connections use up the ports, which a closed connection holds for 30 s on macOS and 60 s on Linux, and
+  unrelated tests then fail with `can't assign requested address`; one macOS run reported 471 of 1,587 mutants
+  `KILLED` that survive. A `KILLED` verdict with that error in the output, or with no free local port right
+  after the run, now runs again with no other mutant running, at least 75 s after the last parallel run
+  ended, up to 3 times (each again 75 s after the one before), and ends as `ERROR`
+  when the ports are still gone, or `KILLED` with a `detail` that says it failed that way every time. Every
+  run also waits for a free local port first.
 
 ## v0.1.0 - 2026-12-11
 

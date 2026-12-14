@@ -305,10 +305,10 @@ Output not verified (3):
 
 | Status | Meaning | Counts as |
 |---|---|---|
-| `KILLED` | a test failed | caught |
+| `KILLED` | a test failed (a failure that may come from local ports running out is run again; see Re-runs) | caught |
 | `LIVED` | every test passed | gap, except with the `output` hint (see `output` in the config) |
 | `NOT_COVERED` | not run: the package has no tests, or no baseline test executes the changed code | gap, except with the `output` hint |
-| `TIMED_OUT` | the test binary started and ran past its timeout | caught |
+| `TIMED_OUT` | the test binary started and ran past its timeout, also when run again alone at the end (unless `--no-recheck`) | caught |
 | `NOT_VIABLE` | the build failed although the type check accepted the mutant | ignored |
 | `ERROR` | the mutant could not be judged; the reason is on the line under the mutant | unmeasurable |
 | `SKIPPED` | suppressed by `[[skip]]` in the config; not run | ignored |
@@ -347,7 +347,7 @@ stderr.
 | `elapsedMs` | time spent on the mutant, build included |
 | `killedBy` | `KILLED` only: the failing test and its parent tests, prefixed with the package when several packages ran. Tests run with `-failfast`, so this is the first failure of each package that ran |
 | `failure` | `KILLED` only: the last 2 KiB at most of what the first failing test printed, its own subtest's output for a subtest. When the test binary died without failing a test (a panic outside a test, `os.Exit`), the end of the package's output instead. With several packages, the first package in `tests` that failed. Read it to check that the test failed because of the mutant, not because of its environment |
-| `detail` | the reason for `NOT_COVERED`, `ERROR` or a kill by the memory limit; the `why` of a `SKIPPED` mutant |
+| `detail` | the reason for `NOT_COVERED`, `ERROR` or a kill by the memory limit; for a `KILLED` mutant whose tests failed with the address error in all 3 runs, that it did (see Re-runs); the `why` of a `SKIPPED` mutant |
 | `why` | patch mutants only |
 
 ### Report files
@@ -425,12 +425,29 @@ started"). The baseline runs without the limit. On other platforms, the flag is 
 **Parallelism.** `-j` sets how many mutants are tested at once. The default is half the CPUs. Each mutant is
 its own `go test` process, which already compiles in parallel.
 
+**Re-runs.** Two verdicts can come from the machine rather than the mutant, so they are checked again:
+
+- A `TIMED_OUT` mutant runs once more after every mutant has a verdict, one at a time with nothing else
+  running, and the second verdict replaces the first. `--no-recheck` keeps the first.
+- A `KILLED` verdict is suspect when the output of a failed package contains `cannot assign requested address`
+  (Linux) or `can't assign requested address` (macOS), or when a probe connection on 127.0.0.1 finds no free
+  local port right after the run. Tests that open many connections can use up the local ports, which a closed
+  connection holds for 30 s on macOS and 60 s on Linux, and then unrelated tests fail. After a suspect
+  verdict no new mutant run starts for 75 s. The suspect mutant runs again, up to 3 runs in all, with no
+  other mutant running: its second run starts at least 75 s after the last parallel run ended, its third at
+  least 75 s after its second. Second runs of several suspect mutants can follow each other without a wait,
+  so that many suspects do not cost 75 s each. The first verdict that is not suspect counts. Still suspect after 3 runs, it is `ERROR` when the probe finds no free port, and `KILLED` with a
+  `detail` that says so otherwise. Every run also waits until the probe finds a free port, and the mutant is
+  an `ERROR` ("no free local port for 1m15s") when none frees up within 75 s. `elapsedMs` runs from the start
+  of the first run to the end of the last, the waits between them included.
+
 **Temporary files.** Every `go test` gets `TMPDIR`, `TMP`, `TEMP` and `GOTMPDIR` inside the run's own
 temporary directory, which is removed at the end. Files that tests create there, also those of a test stopped
 by a timeout, do not stay behind.
 
 **Interrupts.** On Ctrl-C or SIGTERM, go-mutants stops the running `go test` processes and still writes the
-results so far, on stdout and to the report files. Mutants without a verdict are listed as `PENDING`. stderr
+results so far, on stdout and to the report files. Mutants without a verdict are listed as `PENDING`; a
+`TIMED_OUT` mutant whose recheck had not finished keeps `TIMED_OUT`. stderr
 says how many, and the exit code is 2:
 
 ```text
@@ -559,8 +576,16 @@ written whenever the mutants ran, gaps or not, and after an interrupt. The log g
 
 - **Flaky tests.** Each mutant runs once. If a test depends on timing or map iteration order, the same mutant
   can be `KILLED` in one run and `LIVED` in the next.
-- **Machine load.** Verdicts of timing-sensitive tests depend on load: on a busy machine a survivor can end as
-  `TIMED_OUT`. Raise `--timeout` or lower `-j`.
+- **Machine load.** Verdicts of timing-sensitive tests depend on load: on a busy machine a survivor can run past
+  its timeout. The recheck at the end runs it again alone, which settles most of these; a mutant that times out
+  twice stays `TIMED_OUT`. Raise `--timeout` or lower `-j` if many do. A test that fails, rather than times
+  out, under load is not run again.
+- **Running out of local ports.** A failure is only recognized as caused by exhausted local ports when the
+  test output contains the address error text, or when the probe finds no free port right after the run.
+  Missed: a test that wraps the error away when the ports free up again before the probe looks. Not detected
+  at all: failures from a full disk or too many open files. The probe opens one connection on 127.0.0.1; it
+  does not check the addresses your tests connect to. On macOS a connect to port 0 prints the same address
+  error, so a mutant that makes a test do that is run 3 times and then reported `KILLED` with a `detail`.
 - **Deadlocks cost a full timeout.** Removing `defer mu.Unlock()` usually ends as `TIMED_OUT` after the whole
   timeout. When your tests are fast, set a shorter `--timeout`.
 - **Speed.** Each mutant runs its own `go test`, which compiles that package's test binary again and runs all
@@ -598,6 +623,7 @@ written whenever the mutants ran, gaps or not, and after an interrupt. The log g
 | `--memory-limit <size>` | `diff`, `all`, `run` | `4GiB` | address space limit of a mutant's test binary, `0` for none (Linux) |
 | `--dependents` | `diff`, `all`, `run` | off | also run the tests of packages that import the mutated package |
 | `--no-coverage` | `diff`, `all`, `run` | off | run mutants that no test executes |
+| `--no-recheck` | `diff`, `all`, `run` | off | keep the first verdict of a `TIMED_OUT` mutant instead of running it again alone at the end |
 | `--json` | `diff`, `all`, `run` | off | one JSON object per mutant on stdout |
 | `--patch <file>` | all four | | also read mutants from a JSON lines file |
 | `--id <mutant-id>` | `run`, `show` | required | a mutant to run or show; repeat for several |

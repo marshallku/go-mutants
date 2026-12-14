@@ -67,8 +67,16 @@ type Config struct {
 	Baseline map[string]Baseline
 	// Unexecuted, when set, reports a mutant whose change no baseline test executed; it is not run.
 	Unexecuted func(mutant.Mutant) bool
-	// Done, when set, is called once after each mutant's verdict; calls never overlap.
+	// Done, when set, is called once after each mutant's final verdict; calls never overlap.
 	Done func()
+	// PortProbe, when set, returns an error when the system has no local port to give, and turns on the re-runs
+	// of KILLED verdicts that a lack of local ports may have caused. ProbeLocalPort is the probe to use.
+	PortProbe func() error
+	// PortWait is how long a run waits for PortProbe to find a local port, and how long the runs stay apart
+	// after a suspect verdict. LocalPortWait is the value to use.
+	PortWait time.Duration
+	// Recheck re-runs every TIMED_OUT mutant once more, alone, after all mutants have a verdict.
+	Recheck bool
 }
 
 // Run tests every mutant against the tests of its own package and of the package's cfg.Dependents, in one go
@@ -76,21 +84,45 @@ type Config struct {
 // for, or one that cfg.Unexecuted reports, is NOT_COVERED without running anything. A build failure in any
 // package makes the mutant NOT_VIABLE, otherwise a failed test in any makes it KILLED. With several packages,
 // KilledBy names each test as <package pattern>:<test> and holds the tests of the packages that failed before
-// go test, which runs with -failfast, stopped starting the others. Once ctx is cancelled, every mutant without a
-// verdict, the ones being tested included, is PENDING.
+// go test, which runs with -failfast, stopped starting the others.
+//
+// With cfg.PortProbe, a run starts only once the probe finds a local port; after PortWait without one the
+// mutant is ERROR. A KILLED verdict is suspect when a failed package printed the address error of a connect
+// without a local port, or when the probe finds none right after the run. No first run starts for PortWait
+// after a suspect verdict. A suspect mutant is run again, up to 3 runs in all, with no other run going on from
+// the start of its second run to the end of its last: the second starts PortWait after the last first run of
+// any mutant ended at the soonest, the third PortWait after the second ended. The second runs of several
+// suspect mutants may follow each other without a wait. The first verdict that is not suspect is final. A mutant suspect in every run is ERROR when the probe still finds no local port, and
+// KILLED with a Detail that says so otherwise. Elapsed runs from the start of its first run to the end of its
+// last, the waits between them included.
+//
+// With cfg.Recheck, every TIMED_OUT mutant runs once more after all mutants have a verdict, one at a time and
+// with nothing else running, and the verdict of that run replaces the first. cfg.Done is called for it after
+// that run.
+//
+// Once ctx is cancelled, every mutant without a verdict, the ones being tested included, is PENDING; a mutant
+// awaiting or in its recheck keeps TIMED_OUT.
 func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Result {
+	gate := newPortGate(cfg)
 	results := make([]mutant.Result, len(mutants))
+	rechecked := func(r mutant.Result) bool { return cfg.Recheck && r.Status == mutant.StatusTimedOut }
+	var doneMu sync.Mutex
+	done := func() {
+		if cfg.Done == nil {
+			return
+		}
+		doneMu.Lock()
+		defer doneMu.Unlock()
+		cfg.Done()
+	}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
-	var doneMu sync.Mutex
 	for range max(cfg.Workers, 1) {
 		wg.Go(func() {
 			for i := range jobs {
-				results[i] = cfg.judge(ctx, mutants[i])
-				if cfg.Done != nil {
-					doneMu.Lock()
-					cfg.Done()
-					doneMu.Unlock()
+				results[i] = cfg.judge(ctx, gate, mutants[i])
+				if !rechecked(results[i]) {
+					done()
 				}
 			}
 		})
@@ -100,6 +132,15 @@ func Run(ctx context.Context, cfg Config, mutants []mutant.Mutant) []mutant.Resu
 	}
 	close(jobs)
 	wg.Wait()
+	for i, first := range results {
+		if !rechecked(first) {
+			continue
+		}
+		if again := cfg.judge(ctx, gate, first.Mutant); again.Status != mutant.StatusPending {
+			results[i] = again
+		}
+		done()
+	}
 	return results
 }
 
@@ -108,6 +149,8 @@ type verdict struct {
 	detail   string
 	killedBy []string
 	failure  string
+	// addressError reports that a failed package printed the error of a connect that found no local port.
+	addressError bool
 }
 
 // testSet is the packages whose tests run against one mutant.
@@ -121,16 +164,16 @@ type testSet struct {
 }
 
 // judge runs m unless ctx is cancelled, and drops the verdict of a run that the cancellation cut short.
-func (c Config) judge(ctx context.Context, m mutant.Mutant) mutant.Result {
+func (c Config) judge(ctx context.Context, gate *portGate, m mutant.Mutant) mutant.Result {
 	if ctx.Err() == nil {
-		if result := c.run(ctx, m); ctx.Err() == nil {
+		if result := c.run(ctx, gate, m); ctx.Err() == nil {
 			return result
 		}
 	}
 	return mutant.Result{Mutant: m, Status: mutant.StatusPending}
 }
 
-func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
+func (c Config) run(ctx context.Context, gate *portGate, m mutant.Mutant) mutant.Result {
 	judges := append([]string{m.Pkg}, c.Dependents[m.Pkg]...)
 	var tested []string
 	var slowest time.Duration
@@ -152,10 +195,27 @@ func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 		return mutant.Result{Mutant: m, Status: mutant.StatusNotCovered, Detail: unexecuted}
 	}
 	set := testSet{packages: tested, patterns: patternsOf(m, tested), timeout: c.timeoutFor(slowest)}
-	start := time.Now()
-	v, err := c.execute(ctx, m, set)
-	if err != nil {
-		v = verdict{status: mutant.StatusError, detail: err.Error()}
+	// The clock starts at the first run: the wait before it is for the ports that other mutants used.
+	var start time.Time
+	attempt := func() verdict {
+		if start.IsZero() {
+			start = time.Now()
+		}
+		v, err := c.execute(ctx, m, set)
+		if err != nil {
+			return errorVerdict(err)
+		}
+		return v
+	}
+	var v verdict
+	if gate == nil {
+		v = attempt()
+	} else {
+		v = gate.judge(ctx, attempt)
+	}
+	var elapsed time.Duration
+	if !start.IsZero() {
+		elapsed = time.Since(start)
 	}
 	return mutant.Result{
 		Mutant:   m,
@@ -163,7 +223,7 @@ func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 		Tests:    set.patterns,
 		KilledBy: v.killedBy,
 		Failure:  v.failure,
-		Elapsed:  time.Since(start),
+		Elapsed:  elapsed,
 		Detail:   v.detail,
 	}
 }
@@ -295,8 +355,11 @@ func (c Config) classify(out outcome, set testSet) verdict {
 // caught merges what the failed packages of set, given by index, say about the mutant.
 func (c Config) caught(out outcome, set testSet, failed []int) verdict {
 	var merged verdict
+	addressError := false
 	for _, i := range failed {
-		v := c.failure(out.packages[set.packages[i]])
+		run := out.packages[set.packages[i]]
+		addressError = addressError || run.addressError
+		v := c.failure(run)
 		if len(set.packages) > 1 {
 			for k, test := range v.killedBy {
 				v.killedBy[k] = set.patterns[i] + killerSeparator + test
@@ -312,6 +375,7 @@ func (c Config) caught(out outcome, set testSet, failed []int) verdict {
 		}
 	}
 	slices.Sort(merged.killedBy)
+	merged.addressError = addressError
 	return merged
 }
 

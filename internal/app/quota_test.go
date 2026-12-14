@@ -65,7 +65,7 @@ func TestKilledByAndPreFilterSummary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	copyFixture(t, "quota", dir)
-	got := runJSON(t, dir, "all", "-j", "4", "--timeout", shortTimeout, "--mutators", quotaKinds)
+	got := runJSON(t, dir, "all", "-j", "4", "--timeout", shortTimeout, "--no-recheck", "--mutators", quotaKinds)
 	got.check(t, report.ExitGaps, quotaVerdicts)
 	for id := range quotaVerdicts {
 		if killers := got.extras[id].KilledBy; !slices.Equal(killers, quotaKillers[id]) {

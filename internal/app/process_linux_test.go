@@ -394,7 +394,7 @@ func TestFinishedRunLeavesNothing(t *testing.T) {
 			// TestRefresh leaves a temporary file in the baseline and before either mutant makes it hang.
 			name:    "test binaries that leave temporary files and run into the timeout",
 			fixture: "quota",
-			args:    []string{"all", "--mutators", "defer-drop", "-j", "2", "--timeout", shortTimeout},
+			args:    []string{"all", "--mutators", "defer-drop", "-j", "2", "--timeout", shortTimeout, "--no-recheck"},
 			want:    report.ExitClean,
 		},
 		{name: "mutants only listed", args: []string{"all", "--list"}, want: report.ExitClean},

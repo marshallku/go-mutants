@@ -1,10 +1,13 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/marshallku/go-mutants/internal/mutant"
 	"github.com/marshallku/go-mutants/internal/report"
 )
 
@@ -94,4 +97,67 @@ func TestCoverageSkipsOnlyWhatNoTestReaches(t *testing.T) {
 	copyFixture(t, "paths", dir)
 	runJSON(t, dir, "all", "-j", "4", "--timeout", shortTimeout, "--mutators", pathsKinds).
 		check(t, report.ExitGaps, pathsVerdicts)
+}
+
+// slowOnce is a test of testdata/greeter that hangs in the second run of the package's tests, the first after
+// the baseline, as a test can on a loaded machine. Each run adds a line to runs.log in the package directory.
+const slowOnce = `package greet
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSlowOnce(t *testing.T) {
+	runs, err := os.ReadFile("runs.log")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("runs.log", append(runs, "run\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(runs), "\n") == 1 {
+		time.Sleep(time.Hour)
+	}
+}
+`
+
+func TestRecheck(t *testing.T) {
+	// The greeting that Welcome prints is not checked, so the mutant survives every run that does not hang.
+	const unprinted = "greet.go:Welcome:CALL_DROP:1"
+	tests := []struct {
+		name string
+		args []string
+		want verdict
+		runs int
+	}{
+		{name: "by default", want: livedOut, runs: 3},
+		{
+			name: "turned off",
+			args: []string{"--no-recheck"},
+			want: verdict{status: mutant.StatusTimedOut, hint: mutant.HintOutput},
+			runs: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyFixture(t, "greeter", dir)
+			addFiles(t, dir, map[string]string{"slow_test.go": slowOnce})
+
+			got := runJSON(t, dir, append([]string{"run", "--id", unprinted, "--timeout", "1s"}, tt.args...)...)
+
+			got.check(t, report.ExitClean, map[string]verdict{unprinted: tt.want})
+			runs, err := os.ReadFile(filepath.Join(dir, "runs.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(runs), "\n"); got != tt.runs {
+				t.Errorf("the tests ran %d times, want %d", got, tt.runs)
+			}
+		})
+	}
 }

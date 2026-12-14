@@ -54,6 +54,7 @@ type options struct {
 	memoryLimit config.Size
 	dependents  bool
 	noCoverage  bool
+	noRecheck   bool
 	json        bool
 	patch       string
 	list        bool
@@ -143,6 +144,7 @@ func (o *options) register(fs *flag.FlagSet) {
 		fs.BoolVar(&o.dependents, flagDependents, false,
 			"also run the tests of the module's packages that import the mutated package")
 		fs.BoolVar(&o.noCoverage, "no-coverage", false, "run every mutant, also where no test executes the mutated code")
+		fs.BoolVar(&o.noRecheck, "no-recheck", false, "do not run TIMED_OUT mutants again, alone, at the end")
 		fs.BoolVar(&o.json, "json", false, "print one JSON object per mutant")
 	}
 	fs.StringVar(&o.patch, "patch", "", "also read mutants from the JSON lines `file` of {file, diff, why}")
@@ -215,6 +217,9 @@ func (o options) runnerConfig(inv invocation, root string) runner.Config {
 		Workers:     o.workers,
 		Timeout:     o.timeout,
 		MemoryLimit: int64(o.memoryLimit),
+		PortProbe:   runner.ProbeLocalPort,
+		PortWait:    runner.LocalPortWait,
+		Recheck:     !o.noRecheck,
 	}
 }
 
