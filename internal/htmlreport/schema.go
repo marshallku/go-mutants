@@ -157,13 +157,20 @@ func locatingEdit(src []byte, lines lineIndex, m mutant.Mutant) (mutant.Edit, er
 func schemaStatus(r mutant.Result) (status, reason string) {
 	status, ok := schemaStatuses[r.Status]
 	if ok {
-		return status, r.Detail
+		return status, joinReason(r.Detail, r.Failure)
 	}
 	reason = "unknown status " + string(r.Status)
 	if r.Detail != "" {
 		reason += ": " + r.Detail
 	}
 	return statusFallback, reason
+}
+
+func joinReason(detail, failure string) string {
+	if detail == "" || failure == "" {
+		return detail + failure
+	}
+	return detail + "\n" + failure
 }
 
 func description(m mutant.Mutant) string {

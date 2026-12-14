@@ -125,6 +125,9 @@ func TestRun(t *testing.T) {
 		if tt.want == mutant.StatusError && got.Detail == "" {
 			t.Errorf("%s: ERROR without the reason", tt.mutant.ID)
 		}
+		if (got.Failure != "") != (tt.want == mutant.StatusKilled) {
+			t.Errorf("%s: %s with the failure %q, want one for KILLED only", tt.mutant.ID, got.Status, got.Failure)
+		}
 		wantTests := []string{"./calc"}
 		if tt.want == mutant.StatusNotCovered {
 			wantTests = nil

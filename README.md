@@ -346,6 +346,7 @@ stderr.
 | `hint` | `null` or `"output"` |
 | `elapsedMs` | time spent on the mutant, build included |
 | `killedBy` | `KILLED` only: the failing test and its parent tests, prefixed with the package when several packages ran. Tests run with `-failfast`, so this is the first failure of each package that ran |
+| `failure` | `KILLED` only: the last 2 KiB at most of what the first failing test printed, its own subtest's output for a subtest. When the test binary died without failing a test (a panic outside a test, `os.Exit`), the end of the package's output instead. With several packages, the first package in `tests` that failed. Read it to check that the test failed because of the mutant, not because of its environment |
 | `detail` | the reason for `NOT_COVERED`, `ERROR` or a kill by the memory limit; the `why` of a `SKIPPED` mutant |
 | `why` | patch mutants only |
 
@@ -355,12 +356,13 @@ stderr.
 
 - `--report-html <path>`: one self-contained HTML page with no external assets. It shows each file's
   source, its mutants by status, and their diffs. It groups gaps and "Output not verified" the same way as
-  the text report, `output = "gap"` included.
+  the text report, `output = "gap"` included. A `KILLED` mutant shows the `failure` output of the JSON lines.
 - `--report-json <path>`: the [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements)
   format (`schemaVersion` 2) that Stryker's JSON reporter writes. It can be opened with tools that read that
   schema. Statuses map to `Killed`, `Survived`, `NoCoverage`, `Timeout`, `CompileError`, `RuntimeError`,
-  `Ignored` and `Pending`. The schema requires a `thresholds` field, so the file contains fixed thresholds, but
-  go-mutants computes no score.
+  `Ignored` and `Pending`. `statusReason` holds the `detail` of the JSON lines and, for `Killed`, the
+  `failure` output after it. The schema requires a `thresholds` field, so the file contains fixed thresholds,
+  but go-mutants computes no score.
 
 While mutants run, a terminal shows a `[done/total]` line. When stderr is not a terminal (CI, a redirect), a
 plain line is printed at most every 30 seconds instead:
@@ -402,7 +404,7 @@ import it only from test files. All of these run in one `go test` call. For exam
 it:
 
 ```json
-{"id":"money/money.go:Percent:ARITH:1","status":"KILLED","kind":"ARITH","file":"money/money.go","line":16,"diff":"@@ -16 +16 @@\n-\treturn cents * pct / 100\n+\treturn cents / pct / 100\n","tests":["./money","./cart","./checkout","./receipt"],"hint":null,"elapsedMs":141,"killedBy":["./cart:TestAdd","./checkout:TestChargeCountsAtLeastOne","./receipt:TestFormatDiscount"]}
+{"id":"money/money.go:Percent:ARITH:1","status":"KILLED","kind":"ARITH","file":"money/money.go","line":16,"diff":"@@ -16 +16 @@\n-\treturn cents * pct / 100\n+\treturn cents / pct / 100\n","tests":["./money","./cart","./checkout","./receipt"],"hint":null,"elapsedMs":137,"killedBy":["./cart:TestAdd","./checkout:TestChargeCountsAtLeastOne","./receipt:TestFormatDiscount"],"failure":"=== RUN   TestAdd\n    cart_test.go:10: Total(10) = 2498, want 2250\n--- FAIL: TestAdd (0.00s)\n"}
 ```
 
 **Coverage.** The baseline also writes a cover profile. A mutant is reported as `NOT_COVERED` without running

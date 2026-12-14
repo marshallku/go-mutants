@@ -4,6 +4,7 @@ package runner_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,36 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 		passUser  = `{"Action":"pass","Package":"` + userPkg + `","Elapsed":0.1}`
 		passBase  = `{"Action":"pass","Package":"` + basePkg + `","Elapsed":0.1}`
 	)
+	const (
+		// manyTests is more tests than the runner keeps the output of at once.
+		manyTests = 200
+		// longOutput is lines of lineWidth bytes, far more than a failure excerpt holds.
+		longOutput = 100
+		lineWidth  = 100
+		// excerptLines is how many of those lines fit in a failure excerpt of 2 KiB after the notice of the drop.
+		excerptLines = 20
+	)
+	output := func(pkg, test, text string) string {
+		line, err := json.Marshal(map[string]string{"Action": "output", "Package": pkg, "Test": test, "Output": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line)
+	}
+	var crowd []string
+	var stillRunning strings.Builder
+	for i := range manyTests {
+		crowd = append(crowd, output(userPkg, fmt.Sprintf("TestRunning%d", i), "r\n"))
+		stillRunning.WriteString("r\n")
+	}
+	var flood, floodEnd []string
+	for i := range longOutput {
+		line := fmt.Sprintf("line %03d %s\n", i, strings.Repeat("x", lineWidth-len("line 000 \n")))
+		flood = append(flood, output(userPkg, "TestSpin", line))
+		if i >= longOutput-excerptLines {
+			floodEnd = append(floodEnd, line)
+		}
+	}
 	root := testmod.Write(t, map[string]string{"base/base.go": baseSrc, "user/user.go": userSrc})
 	m := sourceFile{root, "user/user.go", userPkg, userSrc}.replacing(t, "n++", "n--")
 	tests := []struct {
@@ -49,20 +80,66 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 		exit     int
 		want     mutant.Status
 		killedBy []string
+		failure  string
 	}{
 		{
-			name: "the failed tests of both packages, sorted",
+			name: "the failed tests of both packages, sorted, with the output of the first failed subtest",
 			events: []string{
 				startUser, startBase,
+				output(userPkg, "TestSpin", "=== RUN   TestSpin\n"),
+				output(userPkg, "TestSpin/twice", "=== RUN   TestSpin/twice\n"),
+				output(userPkg, "TestParallel", "    user_test.go:20: a parallel test logs\n"),
+				output(userPkg, "TestSpin/twice", "    user_test.go:9: Spin() = 3, want 5\n"),
 				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin/twice"}`,
+				output(userPkg, "TestSpin", "--- FAIL: TestSpin (0.00s)\n"),
 				`{"Action":"fail","Package":"` + userPkg + `","Test":"TestSpin"}`,
 				`{"Action":"fail","Package":"` + userPkg + `","Elapsed":0.1}`,
+				output(basePkg, "TestLabel", "    base_test.go:5: Label() = \"bass\"\n"),
 				`{"Action":"fail","Package":"` + basePkg + `","Test":"TestLabel"}`,
 				`{"Action":"fail","Package":"` + basePkg + `","Elapsed":0.1}`,
 			},
 			exit:     1,
 			want:     mutant.StatusKilled,
 			killedBy: []string{"./base:TestLabel", "./user:TestSpin", "./user:TestSpin/twice"},
+			failure:  "=== RUN   TestSpin/twice\n    user_test.go:9: Spin() = 3, want 5\n",
+		},
+		{
+			name: "a test binary that exits without failing a test",
+			events: []string{
+				startUser,
+				output(userPkg, "TestSpin", "=== RUN   TestSpin\n"),
+				output(userPkg, "", "exit status 3\n"),
+				`{"Action":"fail","Package":"` + userPkg + `","Elapsed":0.1}`,
+				startBase, passBase,
+			},
+			exit:    1,
+			want:    mutant.StatusKilled,
+			failure: "=== RUN   TestSpin\nexit status 3\n",
+		},
+		{
+			name: "a failed test that started while too many others ran",
+			events: append(append([]string{startUser}, crowd...),
+				output(userPkg, "TestSpin", "boom\n"),
+				`{"Action":"fail","Package":"`+userPkg+`","Test":"TestSpin"}`,
+				`{"Action":"fail","Package":"`+userPkg+`","Elapsed":0.1}`,
+				startBase, passBase,
+			),
+			exit:     1,
+			want:     mutant.StatusKilled,
+			killedBy: []string{"./user:TestSpin"},
+			failure:  stillRunning.String() + "boom\n",
+		},
+		{
+			name: "a failed test that printed more than an excerpt holds",
+			events: append(append([]string{startUser, output(userPkg, "TestSpin", "=== RUN   TestSpin\n")}, flood...),
+				`{"Action":"fail","Package":"`+userPkg+`","Test":"TestSpin"}`,
+				`{"Action":"fail","Package":"`+userPkg+`","Elapsed":0.1}`,
+				startBase, passBase,
+			),
+			exit:     1,
+			want:     mutant.StatusKilled,
+			killedBy: []string{"./user:TestSpin"},
+			failure:  "[earlier output dropped]\n" + strings.Join(floodEnd, ""),
 		},
 		{
 			name: "the timeout panic in the middle of a line that a failing test printed",
@@ -78,6 +155,7 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 			exit:     1,
 			want:     mutant.StatusKilled,
 			killedBy: []string{"./user:TestSpin"},
+			failure:  "it said: panic: test timed out after 2s\n",
 		},
 		{
 			name: "the timeout panic sooner after the start than the timeout",
@@ -92,6 +170,7 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 			exit:     1,
 			want:     mutant.StatusKilled,
 			killedBy: []string{"./user:TestSpin"},
+			failure:  "panic: test timed out after 2s\n",
 		},
 		{
 			name:   "a line that is not an event",
@@ -134,6 +213,9 @@ func TestRunJudgesGoTestOutput(t *testing.T) {
 			}
 			if tt.want == mutant.StatusError && got.Detail == "" {
 				t.Error("ERROR without the reason")
+			}
+			if got.Failure != tt.failure {
+				t.Errorf("failure %q, want %q", got.Failure, tt.failure)
 			}
 		})
 	}

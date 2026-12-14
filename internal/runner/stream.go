@@ -2,11 +2,13 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -16,6 +18,11 @@ const (
 	maxOutputTail = 64 << 10
 	// maxFailedTests bounds the names of failed tests kept per package.
 	maxFailedTests = 100
+	// maxFailureExcerpt bounds the bytes of a failure excerpt, the notice of dropped output included.
+	maxFailureExcerpt = 2 << 10
+	// maxTrackedTests bounds the running tests of a package whose output is kept for a failure excerpt. A test
+	// that starts while that many run has none; a failure of it falls back to the end of the package output.
+	maxTrackedTests = 128
 	// maxQuotedLine bounds how much of a line that is not an event an error quotes.
 	maxQuotedLine = 200
 	// maxEscape is the length of the longest escape sequence in a JSON string, \uXXXX.
@@ -70,6 +77,11 @@ type packageRun struct {
 	// midLine reports that the output so far ends inside a line.
 	midLine bool
 	output  tail
+	// running holds, by test name, the end of the output of each test that neither passed nor was skipped, until
+	// the first test fails.
+	running map[string]*tail
+	// excerpt is the end of the output of the first test that failed.
+	excerpt string
 }
 
 // death is what the last lines of a test binary's output say about its end. Any test event after them takes it
@@ -90,15 +102,59 @@ func (r *packageRun) observe(e event) {
 		r.startedAt = e.Time
 	case e.Action == actionOutput:
 		r.scan(e)
+		r.track(e)
 	case e.Test != "":
 		r.ranTest = true
 		r.death = death{}
-		if e.Action == actionFail && len(r.failed) < maxFailedTests {
-			r.failed = append(r.failed, e.Test)
-		}
+		r.settle(e)
 	case r.end == nil && (e.Action == actionPass || e.Action == actionFail || e.Action == actionSkip):
 		r.end = &e
 	}
+}
+
+// track keeps the end of the output of the test that e belongs to, while no test has failed yet.
+func (r *packageRun) track(e event) {
+	if e.Test == "" || len(r.failed) > 0 {
+		return
+	}
+	out := r.running[e.Test]
+	if out == nil {
+		if len(r.running) >= maxTrackedTests {
+			return
+		}
+		if r.running == nil {
+			r.running = map[string]*tail{}
+		}
+		out = &tail{limit: maxFailureExcerpt}
+		r.running[e.Test] = out
+	}
+	out.WriteString(e.Output)
+}
+
+// settle records the end of test e. The first failure freezes the excerpt: with subtests that is the innermost
+// one, whose parents fail after it.
+func (r *packageRun) settle(e event) {
+	switch e.Action {
+	case actionPass, actionSkip:
+		delete(r.running, e.Test)
+	case actionFail:
+		if len(r.failed) == 0 {
+			r.excerpt = r.running[e.Test].excerpt()
+			r.running = nil
+		}
+		if len(r.failed) < maxFailedTests {
+			r.failed = append(r.failed, e.Test)
+		}
+	}
+}
+
+// failureOutput returns the end of the output of the first failed test of the package or, without one, the end
+// of the whole output of the package; at most maxFailureExcerpt bytes.
+func (r *packageRun) failureOutput() string {
+	if r.excerpt != "" {
+		return r.excerpt
+	}
+	return r.output.excerpt()
 }
 
 // scan keeps the end of the output and reads the lines that only the testing package, the Go runtime, go test
@@ -237,8 +293,10 @@ func (w *lineWriter) flush() {
 	w.line, w.cut = w.line[:0], false
 }
 
-// tail keeps the end of what is written to it: the last maxOutputTail bytes at least, twice that at most.
+// tail keeps the end of what is written to it: the last limit bytes at least, twice that at most.
 type tail struct {
+	// limit is zero for maxOutputTail.
+	limit   int
 	buf     []byte
 	dropped bool
 }
@@ -255,11 +313,41 @@ func (t *tail) WriteString(s string) {
 }
 
 func (t *tail) trim() {
-	if len(t.buf) <= 2*maxOutputTail {
+	limit := cmp.Or(t.limit, maxOutputTail)
+	if len(t.buf) <= 2*limit {
 		return
 	}
-	t.buf = append(t.buf[:0], t.buf[len(t.buf)-maxOutputTail:]...)
+	t.buf = append(t.buf[:0], t.buf[len(t.buf)-limit:]...)
 	t.dropped = true
+}
+
+// excerpt returns the last maxFailureExcerpt bytes at most of the kept end, "" for a nil tail. When that is not
+// all that was written, it says so and starts at a whole line if the end holds one.
+func (t *tail) excerpt() string {
+	if t == nil {
+		return ""
+	}
+	if !t.dropped && len(t.buf) <= maxFailureExcerpt {
+		return string(t.buf)
+	}
+	start := max(len(t.buf)-(maxFailureExcerpt-len(droppedNotice)), 0)
+	kept := t.buf[start:]
+	if start == 0 || t.buf[start-1] != '\n' {
+		kept = fromLineStart(kept)
+	}
+	return droppedNotice + string(kept)
+}
+
+// fromLineStart drops the partial line that b starts with, unless b holds no other line; then it drops at most
+// the partial character.
+func fromLineStart(b []byte) []byte {
+	if _, rest, found := bytes.Cut(b, []byte("\n")); found && len(rest) > 0 {
+		return rest
+	}
+	for len(b) > 0 && !utf8.RuneStart(b[0]) {
+		b = b[1:]
+	}
+	return b
 }
 
 // String returns the kept end; after a drop it says so and starts at the first whole line.

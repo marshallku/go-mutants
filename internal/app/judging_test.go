@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/marshallku/go-mutants/internal/report"
@@ -22,6 +23,9 @@ func TestRepeatedDeathLines(t *testing.T) {
 	got.check(t, report.ExitGaps, map[string]verdict{boundary: lived, negated: killed})
 	if line := got.extras[negated]; line.Detail != "" || !slices.Equal(line.KilledBy, []string{"TestGreater"}) {
 		t.Errorf("%s: detail %q, killed by %q; want no detail and TestGreater", negated, line.Detail, line.KilledBy)
+	}
+	if failure := got.extras[negated].Failure; !strings.Contains(failure, "Greater(2, 1) = false") {
+		t.Errorf("%s: failure %q, want the error that TestGreater reported", negated, failure)
 	}
 }
 

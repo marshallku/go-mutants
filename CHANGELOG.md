@@ -4,6 +4,14 @@ All notable changes to go-mutants are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- A `KILLED` mutant carries the end of what its failing test printed, up to 2 KiB: `failure` in `--json`,
+  the `statusReason` in `--report-json` and a Failure entry in `--report-html`. It shows why the test failed,
+  so a test that failed for a reason unrelated to the mutant can be told apart.
+
 ## v0.1.0 - 2026-12-11
 
 The first release.

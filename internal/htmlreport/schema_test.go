@@ -58,6 +58,10 @@ func schemaInput(t *testing.T) htmlreport.Input {
 	killed := result("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", "pkg/a.go", 4, mutant.StatusKilled,
 		replace(t, srcA, ">", 1, ">="))
 	killed.KilledBy = []string{"TestF", "TestF/positive"}
+	killed.Detail = "the test binary ran out of memory under the memory limit of 1024 bytes"
+	killed.Failure = "--- FAIL: TestF/positive (0.00s)\nfatal error: out of memory\n"
+	killedB := result("cmd/b.go:_:ARITHMETIC:1", "ARITHMETIC", "cmd/b.go", 3, mutant.StatusKilled, replace(t, srcB, "+", 1, "-"))
+	killedB.Failure = "    b_test.go:9: Sum() = -1, want 3\n"
 	return htmlreport.Input{
 		Results: []mutant.Result{
 			result("pkg/a.go:F:LITERAL:5", "LITERAL", "pkg/a.go", 8, "SURPRISE", replace(t, srcA, "0\n", 1, "1\n")),
@@ -73,7 +77,7 @@ func schemaInput(t *testing.T) htmlreport.Input {
 			errored,
 			result("pkg/a.go:F:LITERAL:1", "LITERAL", "pkg/a.go", 8, mutant.StatusNotViable, replace(t, srcA, "0\n", 1, "1\n")),
 			killed,
-			result("cmd/b.go:_:ARITHMETIC:1", "ARITHMETIC", "cmd/b.go", 3, mutant.StatusKilled, replace(t, srcB, "+", 1, "-")),
+			killedB,
 		},
 		Sources: map[string][]byte{"pkg/a.go": []byte(srcA), "cmd/b.go": []byte(srcB)},
 	}
@@ -126,15 +130,18 @@ func TestWriteSchemaJSON(t *testing.T) {
 					"language": "go",
 					"source":   srcB,
 					"mutants": []any{
-						mut("cmd/b.go:_:ARITHMETIC:1", "ARITHMETIC", loc(3, 15, 3, 16), "Killed", "-", "cmd/b.go:_:ARITHMETIC:1"),
+						withReason(mut("cmd/b.go:_:ARITHMETIC:1", "ARITHMETIC", loc(3, 15, 3, 16), "Killed", "-",
+							"cmd/b.go:_:ARITHMETIC:1"), "    b_test.go:9: Sum() = -1, want 3\n"),
 					},
 				},
 				"pkg/a.go": map[string]any{
 					"language": "go",
 					"source":   srcA,
 					"mutants": []any{
-						with(mut("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", loc(4, 7, 4, 8), "Killed", ">=",
-							"pkg/a.go:F:CONDITIONALS_BOUNDARY:1"), "killedBy", []any{"TestF", "TestF/positive"}),
+						withReason(with(mut("pkg/a.go:F:CONDITIONALS_BOUNDARY:1", "CONDITIONALS_BOUNDARY", loc(4, 7, 4, 8),
+							"Killed", ">=", "pkg/a.go:F:CONDITIONALS_BOUNDARY:1"), "killedBy", []any{"TestF", "TestF/positive"}),
+							"the test binary ran out of memory under the memory limit of 1024 bytes\n"+
+								"--- FAIL: TestF/positive (0.00s)\nfatal error: out of memory\n"),
 						mut("pkg/a.go:F:CONDITIONALS_NEGATION:1", "CONDITIONALS_NEGATION", loc(4, 7, 4, 8), "Timeout", "<=",
 							"pkg/a.go:F:CONDITIONALS_NEGATION:1"),
 						mut("pkg/a.go:F:STATEMENT_DROP:1", "STATEMENT_DROP", loc(4, 1, 7, 1), "NoCoverage", "\t_ = x\n",

@@ -242,6 +242,7 @@ type outcome struct {
 type extra struct {
 	Detail    string
 	KilledBy  []string
+	Failure   string
 	Tests     []string
 	ElapsedMs int64
 }

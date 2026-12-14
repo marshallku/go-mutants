@@ -107,6 +107,7 @@ type verdict struct {
 	status   mutant.Status
 	detail   string
 	killedBy []string
+	failure  string
 }
 
 // testSet is the packages whose tests run against one mutant.
@@ -161,6 +162,7 @@ func (c Config) run(ctx context.Context, m mutant.Mutant) mutant.Result {
 		Status:   v.status,
 		Tests:    set.patterns,
 		KilledBy: v.killedBy,
+		Failure:  v.failure,
 		Elapsed:  time.Since(start),
 		Detail:   v.detail,
 	}
@@ -306,6 +308,7 @@ func (c Config) caught(out outcome, set testSet, failed []int) verdict {
 		case v.status == mutant.StatusKilled && merged.status == mutant.StatusKilled:
 			merged.killedBy = append(merged.killedBy, v.killedBy...)
 			merged.detail = cmp.Or(merged.detail, v.detail)
+			merged.failure = cmp.Or(merged.failure, v.failure)
 		}
 	}
 	slices.Sort(merged.killedBy)
@@ -317,7 +320,11 @@ func (c Config) failure(run *packageRun) verdict {
 	if run.timedOut {
 		return verdict{status: mutant.StatusTimedOut}
 	}
-	killed := verdict{status: mutant.StatusKilled, killedBy: slices.Sorted(slices.Values(run.failed))}
+	killed := verdict{
+		status:   mutant.StatusKilled,
+		killedBy: slices.Sorted(slices.Values(run.failed)),
+		failure:  run.failureOutput(),
+	}
 	if !c.limited() {
 		return killed
 	}

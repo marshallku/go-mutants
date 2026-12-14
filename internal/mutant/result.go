@@ -58,7 +58,11 @@ type Result struct {
 	// without failing a test. When Tests holds several packages, each name is <pattern>:<test> and every package
 	// that failed before the run stopped contributes its own.
 	KilledBy []string
-	Elapsed  time.Duration
+	// Failure is set for a KILLED mutant only: the end of the output of the first test that failed or, when the
+	// test binary died without one, of the whole output of the package, at most 2 KiB. With several packages it
+	// is the one of the first package in Tests that failed a test or died.
+	Failure string
+	Elapsed time.Duration
 	// Detail explains an ERROR, a NOT_COVERED or a kill by the memory limit, or holds the configured reason of a
 	// SKIPPED mutant.
 	Detail string

@@ -92,6 +92,7 @@ func fixtureRun() report.Run {
 					Abs: storeAbs, Line: 4, Edits: []mutant.Edit{flush}},
 				Status: mutant.StatusKilled, Tests: []string{"./store"}, Elapsed: 800 * time.Millisecond,
 				KilledBy: []string{"TestSave", "TestSave/flushes"},
+				Failure:  "=== RUN   TestSave/flushes\n    store_test.go:12: <nothing flushed>\n",
 			},
 			{
 				Mutant: mutant.Mutant{ID: "store/store.go:Save:CALL_DROP:4", Kind: "CALL_DROP", Func: "Save", File: "store/store.go",
@@ -127,7 +128,7 @@ func TestWriteJSON(t *testing.T) {
 	}
 	want := `{"id":"main.go:main:CALL_DROP:1","status":"NOT_COVERED","kind":"CALL_DROP","file":"main.go","line":4,"diff":"@@ -4 +3,0 @@\n-\trun()\n","tests":[],"hint":null,"elapsedMs":0}
 {"id":"main.go:main:CALL_DROP:2","status":"SKIPPED","kind":"CALL_DROP","file":"main.go","line":4,"diff":"@@ -4 +3,0 @@\n-\trun()\n","tests":[],"hint":null,"elapsedMs":0}
-{"id":"store/store.go:Save:CALL_DROP:1","status":"KILLED","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":800,"killedBy":["TestSave","TestSave/flushes"]}
+{"id":"store/store.go:Save:CALL_DROP:1","status":"KILLED","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":800,"killedBy":["TestSave","TestSave/flushes"],"failure":"=== RUN   TestSave/flushes\n    store_test.go:12: <nothing flushed>\n"}
 {"id":"store/store.go:Save:CALL_DROP:3","status":"ERROR","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":0,"detail":"go test reported no result:\nboom"}
 {"id":"store/store.go:Save:CALL_DROP:4","status":"LIVED","kind":"CALL_DROP","file":"store/store.go","line":4,"diff":"@@ -4 +3,0 @@\n-\tdb.Flush()\n","tests":["./store"],"hint":null,"elapsedMs":700}
 {"id":"store/store.go:Save:CALL_DROP:2","status":"LIVED","kind":"CALL_DROP","file":"store/store.go","line":5,"diff":"@@ -5 +4,0 @@\n-\tfmt.Println(\"saved\")\n","tests":["./store"],"hint":"output","elapsedMs":900}

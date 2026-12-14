@@ -42,6 +42,7 @@ func htmlInput(t *testing.T) htmlreport.Input {
 	emptied.Tests = []string{"./h", "./cmd"}
 	renamed := result(renameID, "PATCH", "sub/i.go", 1, mutant.StatusKilled, replace(t, srcI, "package i", 1, "package j"))
 	renamed.Mutant.Why = "a renamed package breaks every importer"
+	renamed.Failure = "--- FAIL: TestImport (0.00s)\n    i_test.go:7: got </pre><script>alert(1)</script>\n"
 	return htmlreport.Input{
 		Results: []mutant.Result{
 			uncovered,
@@ -204,6 +205,8 @@ func TestWriteHTML(t *testing.T) {
 			},
 			renameID: {
 				">KILLED<", "<code>PATCH</code>", ">sub/i.go:1<", ">a renamed package breaks every importer<",
+				"<dt>Failure</dt><dd><pre>--- FAIL: TestImport (0.00s)\n" +
+					"    i_test.go:7: got &lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;\n</pre></dd>",
 				"@@ -1 &#43;1 @@\n", "-package i\n", "&#43;package j\n",
 			},
 		}

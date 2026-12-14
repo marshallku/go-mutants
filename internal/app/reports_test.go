@@ -45,6 +45,17 @@ func readSchema(t *testing.T, path string) map[string]schemaVerdict {
 	return got
 }
 
+// loggedError returns, without its indent, the first line of reason that a test of testdata/greeter reported,
+// or reason itself when it holds none: the rest of a failure excerpt carries timings.
+func loggedError(reason string) string {
+	for line := range strings.Lines(reason) {
+		if logged := strings.TrimSpace(line); strings.HasPrefix(logged, "greet_test.go:") {
+			return logged
+		}
+	}
+	return reason
+}
+
 func runText(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
@@ -73,11 +84,17 @@ why = "fixture reason"
 
 		want := map[string]schemaVerdict{
 			"greet.go:Greeting:RETURN_ZERO:1": {"Ignored", "fixture reason"},
-			"greet.go:Greeting:RETURN_ZERO:2": {"Killed", ""},
+			"greet.go:Greeting:RETURN_ZERO:2": {"Killed", `greet_test.go:12: Greeting("Ada") = "", want "Hello, Ada!"`},
 			survivor:                          {"Survived", ""},
-			"greet.go:Welcome:RETURN_ZERO:1":  {"Killed", ""},
+			"greet.go:Welcome:RETURN_ZERO:1":  {"Killed", "greet_test.go:19: Welcome = 0, want 2"},
 		}
-		if got := readSchema(t, filepath.Join(dir, "report.json")); !reflect.DeepEqual(got, want) {
+		got := readSchema(t, filepath.Join(dir, "report.json"))
+		for id, v := range got {
+			if v.status == "Killed" {
+				got[id] = schemaVerdict{v.status, loggedError(v.reason)}
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("report.json verdicts %v, want %v", got, want)
 		}
 		page, err := os.ReadFile(html)

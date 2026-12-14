@@ -66,13 +66,14 @@ type jsonResult struct {
 	Hint      *mutant.Hint  `json:"hint"`
 	ElapsedMs int64         `json:"elapsedMs"`
 	KilledBy  []string      `json:"killedBy,omitempty"`
+	Failure   string        `json:"failure,omitempty"`
 	Detail    string        `json:"detail,omitempty"`
 	// Why is set for patch mutants only, which always carry one.
 	Why string `json:"why,omitempty"`
 }
 
-// WriteJSON writes one JSON object per result, ordered by file, line and ID. killedBy, detail and why are left
-// out when empty.
+// WriteJSON writes one JSON object per result, ordered by file, line and ID. killedBy, failure, the output
+// excerpt of a KILLED mutant, detail and why are left out when empty.
 func WriteJSON(w io.Writer, run Run) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -91,6 +92,7 @@ func WriteJSON(w io.Writer, run Run) error {
 			Tests:     r.Tests,
 			ElapsedMs: r.Elapsed.Milliseconds(),
 			KilledBy:  r.KilledBy,
+			Failure:   r.Failure,
 			Detail:    r.Detail,
 			Why:       r.Mutant.Why,
 		}

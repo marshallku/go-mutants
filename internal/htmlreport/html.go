@@ -69,6 +69,7 @@ type mutantView struct {
 	ID, Kind, Status, Hint string
 	Class, Location        string
 	Detail, Why            string
+	Failure                string
 	Tests                  []string
 	Diff                   []diffLine
 }
@@ -233,6 +234,7 @@ func newMutantView(anchor, fileAnchor string, src []byte, r mutant.Result) (muta
 		Location:   fmt.Sprintf("%s:%d", r.Mutant.File, r.Mutant.Line),
 		Detail:     r.Detail,
 		Why:        r.Mutant.Why,
+		Failure:    r.Failure,
 		Tests:      r.Tests,
 		Diff:       diffLines(diff),
 	}, nil
